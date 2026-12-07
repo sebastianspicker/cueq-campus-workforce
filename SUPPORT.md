@@ -1,5 +1,7 @@
 # Getting help
 
+> **This repository is archived.** It no longer accepts issues, pull requests or security reports, and no fixes will be released. You are welcome to fork it; see [ARCHIVE.md](ARCHIVE.md).
+
 For setup questions, start with [Development](docs/DEVELOPMENT.md) and
 [Configuration](docs/CONFIGURATION.md). Search the
 [existing issues](https://github.com/sebastianspicker/cueq-campus-workforce/issues) before opening

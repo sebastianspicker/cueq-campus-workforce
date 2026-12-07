@@ -3,6 +3,10 @@
 Changes listed under Unreleased are still in development. They do not describe
 a published release.
 
+## Archived, 2026-12-07
+
+Archived. The repository is no longer maintained; see ARCHIVE.md.
+
 ## Unreleased
 
 ### Added

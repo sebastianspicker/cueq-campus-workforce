@@ -1,5 +1,7 @@
 # cueq
 
+> **Archived proof of concept.** This repository is no longer maintained and is provided "as is", without warranty or support. This project shows that time tracking, leave, shift planning and approvals for German universities can be built on open-source software, instead of buying a commercial workforce-management suite. **Alternatives:** [Kimai](https://www.kimai.org/), [ATOSS](https://www.atoss.com/), [Interflex](https://interflex.com/). See [Alternatives](#alternatives).
+
 cueq is a time and workforce management application for German universities,
 built with Next.js, NestJS, and PostgreSQL.
 
@@ -8,11 +10,12 @@ built with Next.js, NestJS, and PostgreSQL.
 <details>
 <summary>Status and limitations</summary>
 
-**Project status:** cueq is an independent experimental project exploring university time
-and workforce management. Developed independently alongside my main professional work. It is
-an early proof of concept and starting point for adaptation, not a ready-to-use HR product.
-Evaluate it with sample data; authentication and employee-data handling still need
-qualification.
+**Project status: archived proof of concept.** This project shows that time tracking, leave,
+shift planning and approvals for German universities can be built on open-source software,
+instead of buying a commercial workforce-management suite. It is no longer maintained and is
+provided "as is". Review and test it before reuse; you are responsible for adapting it to your
+needs. Evaluate it with sample data only; authentication and employee-data handling were never
+qualified.
 
 **Disclaimer.** Calculations and policy examples are not employment or legal advice, payroll
 approval or a compliance decision. Your organization must review working-time rules, access
@@ -20,8 +23,7 @@ controls, privacy requirements and integrations before considering real employee
 
 </details>
 
-The project is in early development. Use sample data to try it locally. It is
-not ready to handle real employee records.
+Use sample data to try it locally. It is not suitable for real employee records.
 
 Try the [interactive GitHub Pages demo](https://sebastianspicker.github.io/cueq-campus-workforce/).
 No account or setup is required. All demo records are invented and changes stay
@@ -143,6 +145,16 @@ configuration, feature, and operations guides.
 Read [Contributing](CONTRIBUTING.md) before opening a pull request. For setup
 questions, see [Support](SUPPORT.md). Report suspected vulnerabilities through
 the private process in [SECURITY.md](SECURITY.md).
+
+## Alternatives
+
+These maintained projects cover similar ground.
+
+| Project | What it is | Type | Link |
+|---|---|---|---|
+| Kimai | Self-hosted time tracking | open source | [kimai.org](https://www.kimai.org/) |
+| ATOSS | Workforce management and time recording | commercial | [atoss.com](https://www.atoss.com/) |
+| Interflex | Time and attendance systems | commercial | [interflex.com](https://interflex.com/) |
 
 ## License
 

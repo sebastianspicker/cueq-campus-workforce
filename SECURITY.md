@@ -1,5 +1,7 @@
 # Security policy
 
+> **This repository is archived.** It no longer accepts issues, pull requests or security reports, and no fixes will be released. You are welcome to fork it; see [ARCHIVE.md](ARCHIVE.md).
+
 cueq is under development and has no production-supported release or guaranteed
 security maintenance period. Use invented data for local evaluation; do not
 load real employment, payroll, health, or other personal records.

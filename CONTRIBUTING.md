@@ -1,5 +1,7 @@
 # Contributing
 
+> **This repository is archived.** It no longer accepts issues, pull requests or security reports, and no fixes will be released. You are welcome to fork it; see [ARCHIVE.md](ARCHIVE.md).
+
 Bug reports, documentation fixes, tests, and code contributions are welcome.
 Use invented data in examples, screenshots, and test cases. Keep credentials,
 real personnel records, and production logs out of issues and pull requests.
