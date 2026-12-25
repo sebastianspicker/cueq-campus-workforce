@@ -26,6 +26,8 @@ describe('closing period response mapping', () => {
       closedById: null,
       leadApprovedAt: null,
       leadApprovedById: null,
+      leadApprovalOverrideReason: null,
+      reopenedAt: null,
       hrApprovedAt: null,
       hrApprovedById: null,
       lockedAt: null,

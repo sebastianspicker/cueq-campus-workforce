@@ -5,29 +5,31 @@ import { DateSchema, IdSchema } from './common.js';
 export const ReportSuppressionSchema = z.object({
   suppressed: z.boolean(),
   minGroupSize: z.number().int().positive(),
-  population: z.number().int().nonnegative(),
+  /** Null when suppressed: the number itself would narrow down who is hidden. */
+  population: z.number().int().nonnegative().nullable(),
 });
-export type ReportSuppression = z.infer<typeof ReportSuppressionSchema>;
 
+/** `OTHER` holds the absence types that are too rare to be shown on their own. */
 export const TeamAbsenceBucketSchema = z.object({
   type: z.string(),
   days: z.number().nonnegative(),
   requests: z.number().int().nonnegative(),
 });
-export type TeamAbsenceBucket = z.infer<typeof TeamAbsenceBucketSchema>;
 
 export const TeamAbsenceReportSchema = z.object({
   organizationUnitId: IdSchema,
   from: DateSchema,
   to: DateSchema,
   suppression: ReportSuppressionSchema,
-  totals: z.object({
-    requests: z.number().int().nonnegative(),
-    days: z.number().nonnegative(),
-  }),
+  /** Null when suppressed. A request that spans two months counts once in each. */
+  totals: z
+    .object({
+      requests: z.number().int().nonnegative(),
+      days: z.number().nonnegative(),
+    })
+    .nullable(),
   buckets: z.array(TeamAbsenceBucketSchema),
 });
-export type TeamAbsenceReport = z.infer<typeof TeamAbsenceReportSchema>;
 
 export const OeOvertimeReportSchema = z.object({
   organizationUnitId: IdSchema,
@@ -41,7 +43,6 @@ export const OeOvertimeReportSchema = z.object({
     avgBalanceHours: z.number(),
   }),
 });
-export type OeOvertimeReport = z.infer<typeof OeOvertimeReportSchema>;
 
 export const ClosingCompletionReportSchema = z.object({
   from: DateSchema,
@@ -56,4 +57,3 @@ export const ClosingCompletionReportSchema = z.object({
     completionRate: z.number().min(0).max(1),
   }),
 });
-export type ClosingCompletionReport = z.infer<typeof ClosingCompletionReportSchema>;

@@ -18,6 +18,13 @@ const ROUTES: Route[] = [
     'SplitTimeAccountSchema',
   ],
   ['/v1/closing-periods/{id}/prepare-accounts', 'post', 'PrepareTimeAccountsResultSchema'],
+  [
+    '/v1/closing-periods/{id}/checklist/{code}/findings',
+    'get',
+    'ClosingChecklistFindingPageSchema',
+    undefined,
+    'CursorQuerySchema',
+  ],
   ['/v1/session/assignments', 'get', 'AssignmentOptionPageSchema', undefined, 'CursorQuerySchema'],
   ['/v1/personnel', 'get', 'PersonnelDirectoryPageSchema', undefined, 'PersonnelQuerySchema'],
   [
@@ -32,7 +39,7 @@ const ROUTES: Route[] = [
   [
     '/v1/personnel/changes',
     'get',
-    'ProfileChangePageSchema',
+    'NamedProfileChangePageSchema',
     undefined,
     'ProfileChangesQuerySchema',
   ],
@@ -41,7 +48,7 @@ const ROUTES: Route[] = [
   [
     '/v1/personnel/{id}/relationships',
     'get',
-    'PersonnelRelationshipPageSchema',
+    'NamedPersonnelRelationshipPageSchema',
     undefined,
     'CursorQuerySchema',
   ],
@@ -51,9 +58,39 @@ const ROUTES: Route[] = [
     'PersonnelRelationshipSchema',
     'CreatePersonnelRelationshipSchema',
   ],
-  ['/v1/hr/capability-grants', 'get', 'CapabilityGrantPageSchema', undefined, 'CursorQuerySchema'],
+  [
+    '/v1/personnel/relationships/{id}/end',
+    'post',
+    'PersonnelRelationshipSchema',
+    'EndPersonnelRelationshipSchema',
+  ],
+  [
+    '/v1/hr/capability-grants',
+    'get',
+    'NamedCapabilityGrantPageSchema',
+    undefined,
+    'CapabilityGrantQuerySchema',
+  ],
   ['/v1/hr/capability-grants', 'post', 'CapabilityGrantSchema', 'CreateCapabilityGrantSchema'],
-  ['/v1/hr/capability-grants/{id}/revoke', 'post', 'CapabilityGrantSchema'],
+  ['/v1/hr/capability-grants/defaults', 'get', 'NamedDefaultCapabilityListSchema'],
+  [
+    '/v1/hr/capability-grants/defaults',
+    'post',
+    'DefaultCapabilityItemSchema',
+    'EnableDefaultCapabilitySchema',
+  ],
+  [
+    '/v1/hr/capability-grants/defaults/{capability}/remove',
+    'post',
+    'DefaultCapabilityItemSchema',
+    'RevokeCapabilityGrantSchema',
+  ],
+  [
+    '/v1/hr/capability-grants/{id}/revoke',
+    'post',
+    'CapabilityGrantSchema',
+    'RevokeCapabilityGrantSchema',
+  ],
   ['/v1/hr/sources', 'get', 'HrSourcePageSchema', undefined, 'CursorQuerySchema'],
   ['/v1/hr/sources', 'post', 'HrSourceSchema', 'CreateHrSourceSchema'],
   [
@@ -69,16 +106,23 @@ const ROUTES: Route[] = [
     'ReconcilePersonnelCsvSchema',
   ],
   [
-    '/v1/hr/sources/{id}/outbound-changes',
+    '/v1/hr/sources/{id}/records',
     'get',
-    'PersonnelOutboundChangePageSchema',
+    'HrSourceRecordPageSchema',
     undefined,
     'CursorQuerySchema',
   ],
   [
+    '/v1/hr/sources/{id}/outbound-changes',
+    'get',
+    'PersonnelOutboundChangePageSchema',
+    undefined,
+    'OutboundChangesQuerySchema',
+  ],
+  [
     '/v1/employment/assignments',
     'get',
-    'EmploymentAssignmentPageSchema',
+    'NamedEmploymentAssignmentPageSchema',
     undefined,
     'AssignmentQuerySchema',
   ],
@@ -91,15 +135,21 @@ const ROUTES: Route[] = [
   [
     '/v1/employment/assignments/{id}/terms',
     'get',
-    'EmploymentTermPageSchema',
+    'NamedEmploymentTermPageSchema',
     undefined,
     'CursorQuerySchema',
   ],
   [
     '/v1/employment/assignments/{id}/terms',
     'post',
-    'EmploymentTermSchema',
+    'AppendedEmploymentTermSchema',
     'CreateEmploymentTermSchema',
+  ],
+  [
+    '/v1/employment/assignments/{id}/end-date',
+    'post',
+    'EmploymentAssignmentRecordSchema',
+    'ChangeEmploymentEndDateSchema',
   ],
   ['/v1/employment/groups', 'get', 'EmploymentGroupPageSchema', undefined, 'CursorQuerySchema'],
   ['/v1/employment/groups', 'post', 'EmploymentGroupSchema', 'CreateEmploymentGroupSchema'],
@@ -113,7 +163,21 @@ const ROUTES: Route[] = [
     'PersonnelDocumentQuerySchema',
   ],
   ['/v1/documents', 'post', 'PersonnelDocumentSchema', 'CreatePersonnelDocumentSchema'],
+  [
+    '/v1/documents/retention-due',
+    'get',
+    'PersonnelDocumentPageSchema',
+    undefined,
+    'CursorQuerySchema',
+  ],
   ['/v1/documents/{id}', 'get', 'PersonnelDocumentDetailSchema'],
+  ['/v1/documents/{id}', 'patch', 'PersonnelDocumentSchema', 'CorrectPersonnelDocumentSchema'],
+  [
+    '/v1/documents/{id}/withdraw',
+    'post',
+    'PersonnelDocumentSchema',
+    'WithdrawPersonnelDocumentSchema',
+  ],
   [
     '/v1/documents/{id}/versions',
     'get',
@@ -136,7 +200,9 @@ const ROUTES: Route[] = [
   ['/v1/projects', 'get', 'ProjectPageSchema', undefined, 'ProjectQuerySchema'],
   ['/v1/projects', 'post', 'ProjectSchema', 'CreateProjectSchema'],
   ['/v1/projects/{id}', 'get', 'ProjectSchema'],
+  ['/v1/projects/{id}', 'patch', 'ProjectSchema', 'UpdateProjectSchema'],
   ['/v1/projects/{id}/archive', 'post', 'ProjectArchiveSchema'],
+  ['/v1/projects/{id}/unarchive', 'post', 'ProjectSchema'],
   [
     '/v1/projects/{id}/memberships',
     'get',
@@ -191,7 +257,26 @@ const ROUTES: Route[] = [
     'LifecycleTemplateSchema',
     'CreateLifecycleTemplateSchema',
   ],
-  ['/v1/lifecycle/templates/{id}/activate', 'post', 'LifecycleTemplateSchema'],
+  [
+    '/v1/lifecycle/templates/{id}/activate',
+    'post',
+    'LifecycleTemplateSchema',
+    'ActivateLifecycleTemplateSchema',
+  ],
+  ['/v1/lifecycle/templates/{id}/retire', 'post', 'LifecycleTemplateSchema'],
+  ['/v1/lifecycle/groups/{id}/members', 'patch', 'TaskGroupSchema', 'UpdateTaskGroupMembersSchema'],
+  [
+    '/v1/lifecycle/automation/{id}',
+    'patch',
+    'LifecycleAutomationSchema',
+    'UpdateLifecycleAutomationSchema',
+  ],
+  [
+    '/v1/lifecycle/instances/{id}/cancel',
+    'post',
+    'LifecycleInstanceSchema',
+    'CancelLifecycleInstanceSchema',
+  ],
   [
     '/v1/lifecycle/instances',
     'get',
@@ -226,7 +311,7 @@ const ROUTES: Route[] = [
     undefined,
     'CursorQuerySchema',
   ],
-  ['/v1/inbox', 'get', 'InboxNotificationPageSchema', undefined, 'CursorQuerySchema'],
+  ['/v1/inbox', 'get', 'InboxNotificationPageSchema', undefined, 'InboxQuerySchema'],
   ['/v1/inbox/{id}/read', 'post', 'InboxNotificationSchema'],
 ];
 
@@ -234,17 +319,17 @@ export function applyHrOpenApiContracts(document: OpenAPIObject) {
   document.components ??= {};
   document.components.schemas ??= {};
   const schemas = document.components.schemas;
-  function register(name: string) {
+  function register(name: string, io: 'input' | 'output') {
     const schema = (contracts as Record<string, unknown>)[name];
     if (!(schema instanceof z.ZodType)) throw new Error(`Missing shared contract ${name}`);
-    const json = zodOpenApiSchema(schema);
+    const json = zodOpenApiSchema(schema, io);
     schemas[name] = json;
     return json;
   }
   const csv = document.paths['/v1/projects/{id}/report.csv']?.get;
   const binary = document.paths['/v1/documents/{id}/versions/{versionId}/content']?.get;
   if (!csv || !binary) throw new Error('Missing native download route');
-  applyQuery(csv, register('ProjectReportQuerySchema'));
+  applyQuery(csv, register('ProjectReportQuerySchema', 'input'));
   csv.responses['200'] = {
     description: 'Privacy-suppressed project report',
     content: { 'text/csv': { schema: { type: 'string' } } },
@@ -261,19 +346,19 @@ export function applyHrOpenApiContracts(document: OpenAPIObject) {
   for (const [path, method, response, body, query] of ROUTES) {
     const operation = document.paths[path]?.[method];
     if (!operation) throw new Error(`Missing native HTTP route ${method} ${path}`);
-    register(response);
+    register(response, 'output');
     operation.responses[method === 'post' ? '201' : '200'] = {
       description: 'Validated response contract',
       content: { 'application/json': { schema: { $ref: `#/components/schemas/${response}` } } },
     };
     if (body) {
-      register(body);
+      register(body, 'input');
       operation.requestBody = {
         required: true,
         content: { 'application/json': { schema: { $ref: `#/components/schemas/${body}` } } },
       };
     }
-    if (query) applyQuery(operation, register(query));
+    if (query) applyQuery(operation, register(query, 'input'));
   }
 }
 

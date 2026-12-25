@@ -59,7 +59,8 @@ flowchart LR
 `make dev` starts both processes on the host. Docker Compose starts only
 PostgreSQL, published at `127.0.0.1:5433`. The browser always sends API calls
 to the same origin under `/api`. `next.config.ts` rewrites `/api/:path*` to
-`http://localhost:3001/:path*`, so the API sees `/v1/...` paths. The bearer
+`CUEQ_API_ORIGIN` (by default `http://localhost:3001`), so the API sees
+`/v1/...` paths. The bearer
 token is held in React state by `ApiProvider` and is not persisted; only the
 API base URL is kept in `sessionStorage`. Users choose a token on the settings
 page. In development these are mock identities; OIDC or a SAML bridge supply
@@ -68,20 +69,22 @@ real ones.
 Background work runs inside the API process through `@nestjs/schedule`. There
 is no separate worker or queue:
 
-| Job                         | Schedule      | Effect                                                 |
-| --------------------------- | ------------- | ------------------------------------------------------ |
-| `WorkflowEscalationService` | hourly        | Escalates overdue `PENDING` or `ESCALATED` workflows   |
-| `ClosingCutoffService`      | hourly        | Moves `OPEN` closing periods past cut-off to `REVIEW`  |
-| `WebhookJobWorkerService`   | startup, 30 s | Resumes webhook dispatch jobs an administrator started |
-| `DocumentRecoveryService`   | 30 s          | Resolves staged document uploads after interruptions   |
-| `DocumentRemindersService`  | 30 s          | Creates in-app reminders for expiring documents        |
-| `LifecycleRemindersService` | startup, 30 s | Creates in-app reminders for due lifecycle tasks       |
-| `LifecycleAutomationWorker` | startup, 30 s | Runs lifecycle automation rules                        |
+| Job                         | Schedule      | Effect                                                                     |
+| --------------------------- | ------------- | -------------------------------------------------------------------------- |
+| `WorkflowEscalationService` | hourly        | Escalates overdue `PENDING` or `ESCALATED` workflows                       |
+| `ClosingCutoffService`      | hourly        | Moves `OPEN` closing periods past cut-off to `REVIEW`                      |
+| `WebhookJobWorkerService`   | startup, 30 s | Works through webhook dispatch jobs; starts them itself only if configured |
+| `DocumentRecoveryService`   | 30 s          | Resolves staged document uploads after interruptions                       |
+| `DocumentRemindersService`  | hourly        | Creates in-app reminders for expiring documents                            |
+| `LifecycleRemindersService` | startup, 30 s | Creates in-app reminders for due lifecycle tasks                           |
+| `LifecycleAutomationWorker` | startup, 30 s | Runs lifecycle automation rules                                            |
 
 Where in the code:
 
-- [apps/api/src/main.ts](apps/api/src/main.ts): API bootstrap, body limits,
-  Helmet, CORS, exception filters, Swagger in development.
+- [apps/api/src/main.ts](apps/api/src/main.ts): API bootstrap, shutdown, Swagger
+  in development.
+- [apps/api/src/platform/http/configure-http-boundary.ts](apps/api/src/platform/http/configure-http-boundary.ts):
+  Helmet, CORS, body limits, and exception filters, in that order.
 - [apps/api/src/app.module.ts](apps/api/src/app.module.ts): module composition
   and `ScheduleModule`.
 - [apps/api/src/platform/auth/guards/auth.guard.ts](apps/api/src/platform/auth/guards/auth.guard.ts):
@@ -109,8 +112,9 @@ The runtime code is split by responsibility:
   absence, rosters, workflows, closing, and audit behavior.
 - `packages/database` owns the Prisma schema, migrations, client, seed data,
   imports, document storage, and recovery tools.
-- `schemas/domain` contains the JSON Schemas used to generate the domain schema
-  index and TypeScript bindings.
+- `schemas/domain` contains the JSON Schemas of the calculation inputs and
+  outputs, from which TypeScript bindings are generated, and the schema of the
+  backup report. The API itself is described by `contracts/openapi/openapi.json`.
 
 The shared packages are private workspace dependencies. PostgreSQL is required
 to run the API; the repository's Compose file starts only a local PostgreSQL
@@ -168,18 +172,25 @@ of the underlying business records.
 
 ### Record a booking
 
-This diagram shows what happens when an employee selects clock-in or clock-out
-on the dashboard.
+This diagram shows what happens when an employee clocks in on the week page.
+Clocking out sends `POST /v1/bookings/{id}/end` and takes the same steps, except
+that the server's clock sets the end and an update replaces the insert.
+
+People start their own bookings only for now (15 minutes either way). A time
+they forgot is a request, `POST /v1/workflows/missing-bookings`: a workflow of
+type `BOOKING_CORRECTION` on the appointment instead of a booking. Approving it
+writes the booking through the same writer, with source `MANUAL`. HR may still
+record bookings for others directly.
 
 ```mermaid
 sequenceDiagram
   autonumber
   actor U as Employee
-  participant ui as Dashboard page
+  participant ui as Week page
   participant guard as AuthGuard
   participant svc as BookingDomainService
   participant db as PostgreSQL
-  U->>ui: Select clock-in or clock-out
+  U->>ui: Select clock-in
   ui->>guard: POST /api/v1/bookings
   guard->>db: Resolve token to Person
   guard->>svc: createBooking(user, payload)
@@ -188,11 +199,11 @@ sequenceDiagram
   svc->>db: Overlap check, INSERT Booking
   svc->>db: INSERT AuditEntry and outbox event, COMMIT
   svc-->>ui: Booking JSON
-  ui-->>U: Updated timeline and balance
+  ui-->>U: Updated week
 ```
 
 The guard (3) verifies the token with the configured identity provider and maps
-it to a local `Person`. `ZodValidationPipe` checks the body against
+its subject to a local `Person`; a different e-mail address is only recorded. `ZodValidationPipe` checks the body against
 `CreateBookingSchema` before the service runs. The service then checks that
 the user may act for the target person. Steps 6–8 run in one Prisma
 transaction: the closing lock is checked again, a transaction-scoped advisory
@@ -201,12 +212,17 @@ committed together with the booking and its audit entry. If the month is
 locked for closing, the request fails with 409 `CLOSING_PERIOD_LOCKED` and an
 audit entry records the blocked attempt.
 
+A booking without an end counts as running for 16 hours. After that it was
+forgotten: it no longer grows, no longer blocks new bookings, and its end has to
+be added through a correction request.
+
 Where in the code:
 
-- [apps/web/src/app/[locale]/dashboard/use-dashboard-workspace.ts](apps/web/src/app/[locale]/dashboard/use-dashboard-workspace.ts)
+- [apps/web/src/app/[locale]/dashboard/use-week.ts](apps/web/src/app/[locale]/dashboard/use-week.ts)
 - [apps/api/src/modules/attendance/bookings.controller.ts](apps/api/src/modules/attendance/bookings.controller.ts)
 - [apps/api/src/modules/attendance/booking-domain.service.ts](apps/api/src/modules/attendance/booking-domain.service.ts)
 - [apps/api/src/modules/attendance/booking-create.writer.ts](apps/api/src/modules/attendance/booking-create.writer.ts)
+  and [booking-end.writer.ts](apps/api/src/modules/attendance/booking-end.writer.ts)
 - [apps/api/src/platform/transactions/closing-lock.helper.ts](apps/api/src/platform/transactions/closing-lock.helper.ts)
   and [transaction-lock.helper.ts](apps/api/src/platform/transactions/transaction-lock.helper.ts)
 
@@ -246,12 +262,73 @@ non-approver gets 403 rather than 409. The state change uses the pure
 `transitionWorkflow` from `packages/domain` (8). The effect on the absence (9)
 goes through `ABSENCE_WORKFLOW_EFFECTS_PORT`, which the absence feature
 implements. Booking corrections, shift swaps, and overtime approvals use the
-same decision path with the attendance and scheduling ports.
+same decision path with the attendance and scheduling ports. The absence note
+stays private; the approver reads only `approverReason`. Parental leave is
+routed to HR.
+
+The person a request is about (`subjectPersonId`, and for a shift swap also the
+one who is to take over) is never routed to, delegated to, or allowed to decide,
+whoever filed the request. HR and administrators may take over a request that is
+escalated, has no approver, or is held by HR; whoever decides becomes its
+approver. Other requests stay with their approver until they escalate, and the
+approver an escalation took them from may still decide. The supervisor named in
+the appointment decides leave, corrections, and overtime without an approver role.
+`application/authorization/request-standing.ts` holds these two rules. A late decision gets 409:
+`WORKFLOW_ALREADY_DECIDED`, or `WORKFLOW_HANDED_OVER` for somebody who handed the
+request on. Requester, subject, approver, former approvers, HR, and administrators
+may read a request; those who handed it on do not see its reasons.
+
+A substitute rule ("delegation rule") hands new and escalated requests of one
+approver to another for its period. The chain is followed to the person without
+a substitute of their own, up to the policy's delegation depth; an HR decision is
+passed on only within HR. Leads and planners keep their own rules, HR and
+administrators everyone's. Absences are not consulted: without a rule a request
+waits with its approver until it escalates.
+
+The escalation deadline counts hours of working days (no weekends, no holidays of
+the appointment's calendar, Europe/Berlin), so 48 hours are two working days. The
+first manual delegation of a request starts a new deadline; only manual
+delegations count against the delegation depth. Requests that were filed for HR
+alone (parental leave, changes to a locked month) escalate only to HR and
+administrators.
+
+Workflows write codes into the inbox in the same transaction: the approver learns
+that a request waits, the requester and the person it is about learn the
+decision. A sickness that an employee records is announced to HR and to the
+supervisor of every appointment that got an entry, without note or diagnosis.
+Former staff no longer see notices about other people's absences or requests.
+
+The inbox takes a `scope`: `ASSIGNED` (waiting for me) and `HR` (escalated,
+unassigned, or held by HR) list open requests by due date; `MINE`, `ALL`, and no
+scope list history newest first. Items carry names, typed `facts` per request
+type, and the stations of the request (`history`, read from the audit log)
+instead of the stored payload.
+
+A request about a locked month can be rejected or withdrawn but not approved. A
+booking correction filed for a locked month goes to HR.
+
+Overtime is filed against an appointment and a period of at most one month. On
+approval the hours go into the time account that holds the end of the period, or
+are added when HR prepares that account. Requests may not overlap an open one; a
+period with approved hours takes more only as a supplement filed by HR.
+
+`packages/domain/src/absence/rules.ts` holds who an absence applies to and what
+work on such a day means; the terminal import, booking creation, time accounts
+and roster checks share it. Absences read planned shifts through
+`application/roster`, and tell the unit's planners through the inbox port.
+
+Cancelling, ending early, and cutting a range out of an absence are one
+operation: days are removed, the remaining parts keep their status and
+approval, and the closing lock is checked for the removed days only. HR changes
+other people's absences directly; an owner reduces a pending request directly
+and asks the approver to take back approved days that have not begun, with a
+`LEAVE_REQUEST` whose payload has `cancellation: true`. A sickness entry removes
+its days from annual leave, comp time, and flex days.
 
 Where in the code:
 
 - [apps/web/src/app/[locale]/leave/page.tsx](apps/web/src/app/[locale]/leave/page.tsx)
-  and [approvals/use-approvals-workspace.ts](apps/web/src/app/[locale]/approvals/use-approvals-workspace.ts)
+  and [approvals/use-requests.ts](apps/web/src/app/[locale]/approvals/use-requests.ts)
 - [apps/api/src/modules/absence/absence-create.writer.ts](apps/api/src/modules/absence/absence-create.writer.ts)
 - [apps/api/src/modules/workflows/workflow-domain-decision.ts](apps/api/src/modules/workflows/workflow-domain-decision.ts)
 - [apps/api/src/modules/workflows/workflow-side-effects.helper.ts](apps/api/src/modules/workflows/workflow-side-effects.helper.ts)
@@ -266,12 +343,14 @@ Some flows add more coordination:
   or outbox records in the same feature-owned transaction;
 - workflow decisions call feature-owned ports to apply their effects;
 - workflow escalation and closing cut-off scans run hourly in the API process;
-- an administrator starts a finite webhook dispatch, while startup recovery and
-  30-second polling resume existing jobs without creating new ones;
-- terminal batches use a separate integration token and apply locking,
-  ordering, and idempotency checks;
-- HR data can arrive through the token-protected API, a configured HTTP
-  provider, or the database package's CSV command; and
+- an administrator, or a configured schedule, starts a finite webhook dispatch,
+  while startup recovery and 30-second polling resume existing jobs;
+- the terminal gateway sends heartbeats and batches with a separate integration
+  token, and HR users and administrators can upload batches too; batches apply
+  locking, ordering, and idempotency checks;
+- HR data can arrive as CSV through the token-protected API or from a configured
+  HTTP provider; changes to appointments go through the people feature, one
+  savepoint per person, so that a refused person does not stop the run;
 - closing creates payroll export artifacts that authorized clients download
   through the API.
 
@@ -304,7 +383,8 @@ stateDiagram-v2
 
 The API creates workflows directly in `PENDING` after routing the approver.
 `DRAFT` and `SUBMITTED` exist in the state machine, and `CANCEL` is also allowed
-from them. `DELEGATE` changes the approver without changing the state.
+from them; the API offers no `SUBMIT` action. `DELEGATE` changes the approver without
+changing the state.
 `APPROVED`, `REJECTED`, and `CANCELLED` are final.
 
 This diagram shows the states of a monthly closing period, for one
@@ -316,24 +396,47 @@ stateDiagram-v2
   OPEN --> REVIEW: start review or hourly cut-off
   REVIEW --> APPROVED: approve, checklist green
   APPROVED --> EXPORTED: export payroll file
-  REVIEW --> OPEN: HR reopen
-  APPROVED --> OPEN: HR reopen
-  EXPORTED --> REVIEW: post-close correction
+  REVIEW --> OPEN: HR reopen, never exported
+  APPROVED --> OPEN: HR reopen, never exported
+  EXPORTED --> REVIEW: post-close correction approved
 ```
 
-An administrator starts review by hand, or the hourly cut-off job does it.
-Team leads add a lead approval during review. HR or an administrator approves
-once no checklist item is in error, then exports, reopens, or starts a
-post-close correction. Bookings, absences, and workflow decisions that overlap
-a locked period are rejected. The database stores `APPROVED` as
-`ClosingStatus.CLOSED`, and `closing-mapping.ts` converts between the two. An
-export creates an `ExportRun` with a checksum, which payroll consumers download
-through the API.
+The hourly cut-off job starts the review. One period at a time is locked and
+moved; a busy or failing period does not stop the others, and the audit entry
+names the job, not a person. HR reopening a period, or creating one after its
+cut-off, records `reopenedAt`: the job skips it until HR starts the review by
+hand. In an emergency an administrator can start any review by hand.
+
+A unit period needs the sign-off of the team lead during review, given by the
+lead, by a deputy named in a delegation rule of a current lead of the unit, or
+by HR with a reason. HR or an administrator approves once no checklist item is
+in error, and never the person who signed the lead's part.
+
+A period that has been exported cannot be reopened. To change it, HR requests a
+post-close correction; the month stays exported until a second person approves
+the request, which moves it to review and clears both signatures. In review HR
+books missing time, changes or cancels another person's booking, or records or
+shortens another person's absence, which also recalculates the affected time
+accounts. Nobody approves a request that changes their own records. Every applied
+correction, and every further request approved in the round, takes back the
+lead's sign-off. An approved request counts for that round only. Bookings, absences, and workflow
+decisions that overlap a locked period are rejected. A period without approval,
+export or correction that was created by mistake can be withdrawn.
+
+The database stores `APPROVED` as `ClosingStatus.CLOSED`, and
+`closing-mapping.ts` converts between the two. An export creates an `ExportRun`
+with a checksum, which payroll consumers download through the API. An exported
+period answers with its stored run, also writes the same numbers in another
+format, and refuses other numbers. The export takes its rows from the accounts
+that match the plan in
+[attendance](apps/api/src/modules/attendance/time-account.service.ts); months
+from 2027 are cut at Berlin midnight
+([month-boundaries.ts](apps/api/src/application/time/month-boundaries.ts)).
 
 Where in the code:
 
 - [packages/domain/src/workflow/index.ts](packages/domain/src/workflow/index.ts):
-  `transitionWorkflow`, `shouldEscalate`.
+  `transitionWorkflow`.
 - [packages/domain/src/closing/transitions.ts](packages/domain/src/closing/transitions.ts):
   closing transitions and role checks.
 - [apps/api/src/modules/closing/closing.controller.ts](apps/api/src/modules/closing/closing.controller.ts)
@@ -346,8 +449,9 @@ Where in the code:
 
 NestJS controllers and Swagger decorators define the HTTP API. The generated
 snapshot at `contracts/openapi/openapi.json` is the committed review artifact,
-while `packages/contracts` supplies runtime Zod validation. Swagger UI is
-available at `/api/docs` outside production and disabled in production.
+while `packages/contracts` supplies runtime Zod validation. `@ApiContract` puts
+those schemas into the description; it never validates. Swagger UI is
+available at `/api/docs` only when `NODE_ENV` is `development` or `test`.
 
 Prisma models and migrations live under `packages/database/prisma`. They cover
 people, employment appointments, organization units, bookings, absences,
@@ -381,6 +485,9 @@ erDiagram
 accounts, and shift assignments belong to. A person can hold several
 appointments. `WorkflowInstance` points to the record it decides through
 `entityType` and `entityId` (for example `Absence`), not through a foreign key.
+A booking, shift or on-call window needs its appointment and unit, so it uses the
+terms in force at its start; absences and time accounts need one set of terms for
+their whole range.
 `ClosingPeriod` stores an optional `organizationUnitId` without a relation;
 `null` means the period covers all units. `AuditEntry` and `DomainEventOutbox`
 have no foreign keys and can reference any record.
@@ -392,15 +499,14 @@ a privileged database administrator or `TRUNCATE`.
 
 ## Generated files
 
-`make generate` produces three committed files:
+`make generate` produces two committed files:
 
-- `contracts/openapi/openapi.json` from the built NestJS application;
-- `docs/generated/db-schema.md` from the JSON Schemas in `schemas/domain`; and
-- `packages/domain/src/generated/schema-contracts.ts` from the same schemas.
+- `contracts/openapi/openapi.json` from the built NestJS application; and
+- `packages/domain/src/generated/schema-contracts.ts` from the `core-*` JSON
+  Schemas in `schemas/domain`.
 
-Despite its name, `docs/generated/db-schema.md` indexes domain JSON Schemas; it
-is not a rendering of the Prisma schema. Change the owning source and regenerate
-these files instead of editing them directly.
+Change the owning source and regenerate these files instead of editing them
+directly.
 
 ## Build, CI, and deployment
 
@@ -419,10 +525,11 @@ flowchart LR
   pages -->|build-pages-demo.mjs| site[GitHub Pages demo]
 ```
 
-`ci.yml` runs on pull requests to `main` and on manual dispatch. When a pull
-request changes only the README or demo files, it builds and verifies the demo
-instead of running the full validation. The fresh-clone smoke job runs only on
-manual dispatch or Dependabot pull requests.
+`ci.yml` starts on pull requests to `main` and on manual dispatch, but its jobs
+run only for Dependabot pull requests and manual dispatch: other pull requests
+are not checked by themselves. When a pull request changes only the README or
+demo files, it builds and verifies the demo instead of running the full
+validation.
 CodeQL also runs on pushes to `main` and on alpha tags. The Pages demo is
 published only by manual dispatch. No workflow deploys the API or web
 application.

@@ -1,11 +1,10 @@
 /** HTTP surface for capability-scoped projects and personal project-time allocation. */
-import { Body, Controller, Get, Inject, Param, Post, Query, Res } from '@nestjs/common';
+import { Body, Controller, Get, Inject, Param, Patch, Post, Query, Res } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiProduces, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
 import type { AuthenticatedIdentity } from '../../platform/auth/auth.types.js';
 import { Authenticated } from '../../platform/auth/decorators/authenticated.decorator.js';
 import { CurrentUser } from '../../platform/auth/decorators/current-user.decorator.js';
-import { CursorPagination } from '../../platform/http/cursor-pagination.decorator.js';
 import { ParseCuidPipe } from '../../platform/http/validation/parse-cuid.pipe.js';
 import { PersonHelper } from '../people/public.js';
 import { ProjectManagementService } from './project-management.service.js';
@@ -31,7 +30,6 @@ export class ProjectsController {
 
   @Get()
   @Authenticated()
-  @CursorPagination()
   @ApiOperation({ summary: 'List explicitly authorized projects' })
   async list(@CurrentUser() user: AuthenticatedIdentity, @Query() query: unknown) {
     return this.queries.list(await this.actorId(user), query);
@@ -46,7 +44,6 @@ export class ProjectsController {
 
   @Get('time/allocations')
   @Authenticated()
-  @CursorPagination()
   @ApiOperation({ summary: 'List personal project-time allocations' })
   async allocations(@CurrentUser() user: AuthenticatedIdentity, @Query() query: unknown) {
     return this.time.allocations(await this.actorId(user), query);
@@ -73,7 +70,6 @@ export class ProjectsController {
 
   @Get('time/unallocated')
   @Authenticated()
-  @CursorPagination()
   @ApiOperation({ summary: 'List personal ended bookings with unallocated minutes' })
   async unallocated(@CurrentUser() user: AuthenticatedIdentity, @Query() query: unknown) {
     return this.time.unallocated(await this.actorId(user), query);
@@ -116,9 +112,20 @@ export class ProjectsController {
     return this.queries.detail(await this.actorId(user), projectId);
   }
 
+  @Patch(':id')
+  @Authenticated()
+  @ApiOperation({ summary: 'Correct the name, manager, cost data or budget of a project' })
+  async update(
+    @CurrentUser() user: AuthenticatedIdentity,
+    @Param('id', ParseCuidPipe) projectId: string,
+    @Body() body: unknown,
+  ) {
+    return this.management.update(await this.actorId(user), projectId, body);
+  }
+
   @Post(':id/archive')
   @Authenticated()
-  @ApiOperation({ summary: 'Archive a project while preserving its history' })
+  @ApiOperation({ summary: 'Archive a project without open subprojects, preserving its history' })
   async archive(
     @CurrentUser() user: AuthenticatedIdentity,
     @Param('id', ParseCuidPipe) projectId: string,
@@ -126,9 +133,18 @@ export class ProjectsController {
     return this.management.archive(await this.actorId(user), projectId);
   }
 
+  @Post(':id/unarchive')
+  @Authenticated()
+  @ApiOperation({ summary: 'Reopen an archived project' })
+  async unarchive(
+    @CurrentUser() user: AuthenticatedIdentity,
+    @Param('id', ParseCuidPipe) projectId: string,
+  ) {
+    return this.management.unarchive(await this.actorId(user), projectId);
+  }
+
   @Get(':id/memberships')
   @Authenticated()
-  @CursorPagination()
   @ApiOperation({ summary: 'List project appointment memberships' })
   async members(
     @CurrentUser() user: AuthenticatedIdentity,

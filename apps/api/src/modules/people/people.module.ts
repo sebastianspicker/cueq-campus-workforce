@@ -6,23 +6,23 @@ import { ProfileChangesService } from './profile-changes.service.js';
 import { PersonnelQueryService } from './personnel-query.service.js';
 import { PersonnelReconciliationController } from './personnel-reconciliation.controller.js';
 import { PersonnelController } from './personnel.controller.js';
+import { PersonnelRelationshipsService } from './personnel-relationships.service.js';
 /** Personnel resolution and directory API surface. */
 import { TransactionsModule } from '../../platform/transactions/transactions.module.js';
 import { Module } from '@nestjs/common';
+import { WorkflowRuntimeModule } from '../workflows/workflow-runtime.public.js';
 import { PersonHelper } from './person.helper.js';
-import { PersonsController } from './persons.controller.js';
 import { AssignmentHelper } from './assignment.helper.js';
 import { CapabilityHelper } from './capability.helper.js';
 import { CapabilitiesController } from './capabilities.controller.js';
 import { AssignmentContextController } from './assignment-context.controller.js';
 
 @Module({
-  imports: [TransactionsModule],
+  imports: [TransactionsModule, WorkflowRuntimeModule],
   controllers: [
     EmploymentManagementController,
     PersonnelController,
     PersonnelReconciliationController,
-    PersonsController,
     CapabilitiesController,
     AssignmentContextController,
   ],
@@ -30,12 +30,13 @@ import { AssignmentContextController } from './assignment-context.controller.js'
     EmploymentManagementService,
     EmploymentConfigurationService,
     PersonnelQueryService,
+    PersonnelRelationshipsService,
     ProfileChangesService,
     PersonnelReconciliationService,
     PersonHelper,
     AssignmentHelper,
     CapabilityHelper,
   ],
-  exports: [PersonHelper, AssignmentHelper, CapabilityHelper],
+  exports: [PersonHelper, AssignmentHelper, CapabilityHelper, EmploymentManagementService],
 })
 export class PeopleModule {}

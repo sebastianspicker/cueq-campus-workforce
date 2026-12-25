@@ -4,6 +4,10 @@ import type { Prisma } from '@cueq/database';
 import type { WorkflowDecisionCommand } from '@cueq/contracts';
 import { PrismaService } from '../../persistence/prisma.service.js';
 import { AuditHelper } from '../audit/public.js';
+import {
+  INBOX_NOTIFICATIONS_PORT,
+  type InboxNotificationsPort,
+} from '../../application/ports/inbox-notifications.port.js';
 import { WorkflowDelegationCrudHelper } from './workflow-delegation-crud.helper.js';
 import { decideWorkflowTransition } from './workflow-runtime-decision.js';
 import type { WorkflowActor, WorkflowDecisionResult } from './workflow-contracts.js';
@@ -19,6 +23,7 @@ export class WorkflowDecisionService {
     @Inject(AuditHelper) private readonly auditHelper: AuditHelper,
     @Inject(WorkflowDelegationCrudHelper)
     private readonly delegationCrud: WorkflowDelegationCrudHelper,
+    @Inject(INBOX_NOTIFICATIONS_PORT) private readonly notifications: InboxNotificationsPort,
   ) {}
 
   decide(
@@ -31,6 +36,7 @@ export class WorkflowDecisionService {
         prisma: this.prisma,
         auditHelper: this.auditHelper,
         delegationCrud: this.delegationCrud,
+        notifications: this.notifications,
       },
       actor,
       command,

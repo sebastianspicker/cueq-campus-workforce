@@ -5,9 +5,11 @@ function fixture() {
   const document = {
     id: 'document',
     personId: 'person',
+    createdById: 'filer',
     expiresAt: new Date('2026-09-08T00:00:00Z'),
   };
   const tx = {
+    $queryRaw: vi.fn().mockResolvedValue([{ id: 'document' }]),
     personnelDocument: { findUnique: vi.fn().mockResolvedValue(document) },
     personnelDocumentVersion: { findFirst: vi.fn().mockResolvedValue({ id: 'version' }) },
   };
@@ -40,23 +42,29 @@ describe('private document expiry reminders', () => {
     expect(f.notifications.append).toHaveBeenCalledTimes(2);
     expect(f.notifications.append.mock.calls[0]).toEqual(f.notifications.append.mock.calls[1]);
     expect(f.notifications.append).toHaveBeenCalledWith(f.tx, [
-      {
+      expect.objectContaining({
         recipientId: 'person',
         resourceType: 'PersonnelDocument',
         resourceId: 'document',
         messageCode: 'DOCUMENT_EXPIRING',
         dedupeKey: 'document-expiry:document:2026-09-08T00:00:00.000Z',
-      },
+      }),
+      expect.objectContaining({
+        recipientId: 'filer',
+        dedupeKey: 'document-expiry:document:2026-09-08T00:00:00.000Z',
+      }),
     ]);
     expect(f.prisma.personnelDocument.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         take: 100,
-        select: { id: true, personId: true, expiresAt: true },
+        select: { id: true, personId: true, createdById: true, expiresAt: true },
         where: {
           expiresAt: {
             gte: new Date('2026-08-31T00:00:00Z'),
             lte: new Date('2026-09-14T00:00:00Z'),
           },
+          versions: { some: {} },
+          withdrawnAt: null,
         },
       }),
     );
@@ -66,8 +74,10 @@ describe('private document expiry reminders', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-09-07T00:00:00Z'));
     const f = fixture();
+    const dedupeKey = 'document-expiry:document:2026-09-08T00:00:00.000Z';
     f.prisma.inboxNotification.findMany.mockResolvedValue([
-      { recipientId: 'person', dedupeKey: 'document-expiry:document:2026-09-08T00:00:00.000Z' },
+      { recipientId: 'person', dedupeKey },
+      { recipientId: 'filer', dedupeKey },
     ]);
     await f.service.poll();
     expect(f.prisma.$transaction).not.toHaveBeenCalled();
@@ -91,5 +101,23 @@ describe('private document expiry reminders', () => {
     });
     await f.service.poll();
     expect(f.notifications.append).not.toHaveBeenCalled();
+  });
+  it('still reminds the filer when only the subject has the reminder, and not once rights are gone', async () => {
+    vi.stubEnv('DOCUMENT_STORAGE_ROOT', '/configured/private');
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-09-07T00:00:00Z'));
+    const f = fixture();
+    f.prisma.inboxNotification.findMany.mockResolvedValue([
+      { recipientId: 'person', dedupeKey: 'document-expiry:document:2026-09-08T00:00:00.000Z' },
+    ]);
+    await f.service.poll();
+    expect(f.notifications.append.mock.calls[0]?.[1]).toContainEqual(
+      expect.objectContaining({ recipientId: 'filer' }),
+    );
+    f.tx.$queryRaw.mockResolvedValue([]);
+    await f.service.poll();
+    expect(f.notifications.append.mock.calls[1]?.[1]).toEqual([
+      expect.objectContaining({ recipientId: 'person' }),
+    ]);
   });
 });

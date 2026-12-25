@@ -1,20 +1,26 @@
 /** Exposes monthly closing, correction, and payroll export endpoints. */
 import { Body, Controller, Get, Inject, Param, Post, Query, Res } from '@nestjs/common';
-import {
-  ApiBearerAuth,
-  ApiBody,
-  ApiCreatedResponse,
-  ApiOperation,
-  ApiProduces,
-  ApiQuery,
-  ApiTags,
-} from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiProduces, ApiTags } from '@nestjs/swagger';
 import { Role } from '@cueq/database';
 import {
+  ClosingAbsenceCorrectionSchema,
   ClosingBookingCorrectionSchema,
   ClosingExportRequestSchema,
   ClosingPeriodMonthQuerySchema,
   PostCloseCorrectionRequestSchema,
+  ClosingBookingCorrectionResponseSchema,
+  ClosingChecklistResponseSchema,
+  ClosingExportListSchema,
+  ClosingExportResponseSchema,
+  ClosingPeriodListSchema,
+  ClosingPeriodMutationResponseSchema,
+  ClosingPeriodReferenceSchema,
+  ClosingPeriodSchema,
+  ClosingPeopleSchema,
+  ClosingPersonRecordsSchema,
+  ClosingReasonSchema,
+  CreateClosingPeriodSchema,
+  WorkflowInstanceSchema,
 } from '@cueq/contracts';
 import type { AuthenticatedIdentity } from '../../platform/auth/auth.types.js';
 import { CurrentUser } from '../../platform/auth/decorators/current-user.decorator.js';
@@ -23,8 +29,9 @@ import { ParseCuidPipe } from '../../platform/http/validation/parse-cuid.pipe.js
 import { ZodValidationPipe } from '../../platform/http/validation/zod-validation.pipe.js';
 import { ClosingDomainService } from './closing-domain.service.js';
 import { ClosingPeriodCreateService } from './closing-period-create.js';
+import { ClosingPersonRecordsService } from './closing-person-records.service.js';
 import type { Response } from 'express';
-import { ClosingExportResponseDto } from './closing.dto.js';
+import { ApiContract } from '../../platform/http/api-contract.decorator.js';
 
 /** HTTP boundary for monthly closing, including guarded corrections and traceable payroll exports. */
 @ApiTags('closing')
@@ -34,31 +41,32 @@ export class ClosingController {
   constructor(
     @Inject(ClosingDomainService) private readonly closingService: ClosingDomainService,
     @Inject(ClosingPeriodCreateService) private readonly periodCreate: ClosingPeriodCreateService,
+    @Inject(ClosingPersonRecordsService) private readonly records: ClosingPersonRecordsService,
   ) {}
 
+  @ApiContract({ body: CreateClosingPeriodSchema, response: ClosingPeriodMutationResponseSchema })
   @Post()
   @Roles(Role.HR, Role.ADMIN)
   @ApiOperation({ summary: 'Create an open closing period for a month (global or per unit)' })
-  @ApiBody({
-    schema: {
-      type: 'object',
-      required: ['month'],
-      properties: {
-        month: { type: 'string', example: '2026-07' },
-        organizationUnitId: { type: 'string' },
-      },
-    },
-  })
   create(@CurrentUser() user: AuthenticatedIdentity, @Body() payload: unknown) {
     return this.periodCreate.create(user, payload);
   }
 
+  @ApiContract({ response: ClosingPeriodReferenceSchema })
+  @Post(':id/withdraw')
+  @Roles(Role.HR, Role.ADMIN)
+  @ApiOperation({ summary: 'Withdraw a closing period that was created by mistake' })
+  withdraw(
+    @CurrentUser() user: AuthenticatedIdentity,
+    @Param('id', ParseCuidPipe) closingPeriodId: string,
+  ) {
+    return this.periodCreate.withdraw(user, closingPeriodId);
+  }
+
+  @ApiContract({ query: ClosingPeriodMonthQuerySchema, response: ClosingPeriodListSchema })
   @Get()
   @Roles(Role.TEAM_LEAD, Role.HR, Role.ADMIN)
   @ApiOperation({ summary: 'List closing periods' })
-  @ApiQuery({ name: 'from', required: false, type: String })
-  @ApiQuery({ name: 'to', required: false, type: String })
-  @ApiQuery({ name: 'organizationUnitId', required: false, type: String })
   list(
     @CurrentUser() user: AuthenticatedIdentity,
     @Query(new ZodValidationPipe(ClosingPeriodMonthQuerySchema))
@@ -72,6 +80,16 @@ export class ClosingController {
     );
   }
 
+  // Declared before `:id`, which would otherwise take the path.
+  @ApiContract({ query: ClosingPeriodMonthQuerySchema, response: ClosingExportListSchema })
+  @Get('exports')
+  @Roles(Role.HR, Role.ADMIN, Role.PAYROLL)
+  @ApiOperation({ summary: 'List exported periods with their payroll files' })
+  exports(@CurrentUser() user: AuthenticatedIdentity, @Query() query: unknown) {
+    return this.closingService.listExports(user, query);
+  }
+
+  @ApiContract({ response: ClosingPeriodSchema })
   @Get(':id')
   @Roles(Role.TEAM_LEAD, Role.HR, Role.ADMIN)
   @ApiOperation({ summary: 'Get closing period details' })
@@ -82,11 +100,12 @@ export class ClosingController {
     return this.closingService.getClosingPeriod(user, closingPeriodId);
   }
 
+  @ApiContract({ response: ClosingPeriodMutationResponseSchema })
   @Post(':id/start-review')
-  @Roles(Role.ADMIN)
+  @Roles(Role.HR, Role.ADMIN)
   @ApiOperation({
     summary:
-      'Transition closing period from open to review (manual emergency override, admin-only when enabled)',
+      'Start the review of a reopened period (HR/Admin), or of any open one in an emergency (admin-only when enabled)',
   })
   startReview(
     @CurrentUser() user: AuthenticatedIdentity,
@@ -95,16 +114,21 @@ export class ClosingController {
     return this.closingService.startClosingReview(user, closingPeriodId);
   }
 
+  @ApiContract({ body: ClosingReasonSchema, response: ClosingPeriodMutationResponseSchema })
   @Post(':id/lead-approve')
-  @Roles(Role.TEAM_LEAD)
-  @ApiOperation({ summary: 'Record team-lead sign-off for closing period' })
+  @Roles(Role.TEAM_LEAD, Role.HR, Role.ADMIN)
+  @ApiOperation({
+    summary: 'Record the team-lead sign-off: lead, deputy, or HR instead of them with a reason',
+  })
   leadApprove(
     @CurrentUser() user: AuthenticatedIdentity,
     @Param('id', ParseCuidPipe) closingPeriodId: string,
+    @Body() payload?: unknown,
   ) {
-    return this.closingService.leadApproveClosing(user, closingPeriodId);
+    return this.closingService.leadApproveClosing(user, closingPeriodId, payload);
   }
 
+  @ApiContract({ response: ClosingChecklistResponseSchema })
   @Get(':id/checklist')
   @Roles(Role.TEAM_LEAD, Role.HR, Role.ADMIN)
   @ApiOperation({ summary: 'Generate checklist for closing period' })
@@ -115,6 +139,19 @@ export class ClosingController {
     return this.closingService.closingChecklist(user, closingPeriodId);
   }
 
+  @Get(':id/checklist/:code/findings')
+  @Roles(Role.TEAM_LEAD, Role.HR, Role.ADMIN)
+  @ApiOperation({ summary: 'List all findings of one checklist item' })
+  checklistFindings(
+    @CurrentUser() user: AuthenticatedIdentity,
+    @Param('id', ParseCuidPipe) closingPeriodId: string,
+    @Param('code') code: string,
+    @Query() query: unknown,
+  ) {
+    return this.closingService.closingChecklistFindings(user, closingPeriodId, code, query);
+  }
+
+  @ApiContract({ response: ClosingPeriodMutationResponseSchema })
   @Post(':id/approve')
   @Roles(Role.HR, Role.ADMIN)
   @ApiOperation({ summary: 'Approve closing period' })
@@ -135,18 +172,10 @@ export class ClosingController {
     return this.closingService.prepareTimeAccounts(user, closingPeriodId);
   }
 
+  @ApiContract({ body: ClosingExportRequestSchema, response: ClosingExportResponseSchema })
   @Post(':id/export')
   @Roles(Role.HR, Role.ADMIN)
   @ApiOperation({ summary: 'Export closing period run with deterministic CSV checksum' })
-  @ApiBody({
-    schema: {
-      type: 'object',
-      properties: {
-        format: { type: 'string', enum: ['CSV_V2', 'XML_V2'] },
-      },
-    },
-  })
-  @ApiCreatedResponse({ type: ClosingExportResponseDto })
   exportRun(
     @CurrentUser() user: AuthenticatedIdentity,
     @Param('id', ParseCuidPipe) closingPeriodId: string,
@@ -188,6 +217,7 @@ export class ClosingController {
     response.status(200).send(result.artifact);
   }
 
+  @ApiContract({ body: PostCloseCorrectionRequestSchema, response: WorkflowInstanceSchema })
   @Post(':id/post-close-corrections')
   @Roles(Role.HR, Role.ADMIN)
   @ApiOperation({ summary: 'Create post-close correction workflow' })
@@ -200,28 +230,33 @@ export class ClosingController {
     return this.closingService.postCloseCorrection(user, closingPeriodId, payload?.reason);
   }
 
+  @ApiContract({ response: ClosingPeopleSchema })
+  @Get(':id/people')
+  @Roles(Role.HR, Role.ADMIN)
+  @ApiOperation({ summary: 'List everybody the closing covers, by name' })
+  people(@Param('id', ParseCuidPipe) closingPeriodId: string) {
+    return this.records.people(closingPeriodId);
+  }
+
+  @ApiContract({ response: ClosingPersonRecordsSchema })
+  @Get(':id/people/:personId/records')
+  @Roles(Role.HR, Role.ADMIN)
+  @ApiOperation({ summary: "List one person's bookings and absences in the closing month" })
+  personRecords(
+    @CurrentUser() user: AuthenticatedIdentity,
+    @Param('id', ParseCuidPipe) closingPeriodId: string,
+    @Param('personId', ParseCuidPipe) personId: string,
+  ) {
+    return this.records.list(user, closingPeriodId, personId);
+  }
+
+  @ApiContract({
+    body: ClosingBookingCorrectionSchema,
+    response: ClosingBookingCorrectionResponseSchema,
+  })
   @Post(':id/corrections/bookings')
   @Roles(Role.HR, Role.ADMIN)
   @ApiOperation({ summary: 'Apply approved post-close booking correction (HR/Admin only)' })
-  @ApiBody({
-    schema: {
-      type: 'object',
-      required: ['workflowId', 'personId', 'timeTypeId', 'startTime', 'endTime', 'reason'],
-      properties: {
-        workflowId: { type: 'string' },
-        personId: { type: 'string' },
-        assignmentId: {
-          type: 'string',
-          description: 'Required when more than one appointment covers the correction interval.',
-        },
-        timeTypeId: { type: 'string' },
-        startTime: { type: 'string', format: 'date-time' },
-        endTime: { type: 'string', format: 'date-time' },
-        reason: { type: 'string' },
-        note: { type: 'string' },
-      },
-    },
-  })
   applyBookingCorrection(
     @CurrentUser() user: AuthenticatedIdentity,
     @Param('id', ParseCuidPipe) closingPeriodId: string,
@@ -230,13 +265,27 @@ export class ClosingController {
     return this.closingService.applyPostCloseBookingCorrection(user, closingPeriodId, payload);
   }
 
+  @ApiContract({ body: ClosingAbsenceCorrectionSchema })
+  @Post(':id/corrections/absences')
+  @Roles(Role.HR, Role.ADMIN)
+  @ApiOperation({ summary: 'Apply approved post-close absence correction (HR/Admin only)' })
+  applyAbsenceCorrection(
+    @CurrentUser() user: AuthenticatedIdentity,
+    @Param('id', ParseCuidPipe) closingPeriodId: string,
+    @Body(new ZodValidationPipe(ClosingAbsenceCorrectionSchema)) payload: unknown,
+  ) {
+    return this.closingService.applyPostCloseAbsenceCorrection(user, closingPeriodId, payload);
+  }
+
+  @ApiContract({ body: ClosingReasonSchema, response: ClosingPeriodMutationResponseSchema })
   @Post(':id/reopen')
   @Roles(Role.HR, Role.ADMIN)
-  @ApiOperation({ summary: 'Re-open closing period from review state (HR only)' })
+  @ApiOperation({ summary: 'Re-open a closing period that has not been exported (HR/Admin)' })
   reopen(
     @CurrentUser() user: AuthenticatedIdentity,
     @Param('id', ParseCuidPipe) closingPeriodId: string,
+    @Body() payload?: unknown,
   ) {
-    return this.closingService.reopenClosing(user, closingPeriodId);
+    return this.closingService.reopenClosing(user, closingPeriodId, payload);
   }
 }

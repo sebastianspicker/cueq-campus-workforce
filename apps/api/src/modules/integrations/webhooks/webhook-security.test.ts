@@ -65,13 +65,8 @@ describe('webhook security boundaries', () => {
     ).rejects.toThrow(/must resolve only to public network addresses/iu);
   });
 
-  it('pins a vetted address and revalidates an upstream redirect', async () => {
-    lookupMock
-      .mockResolvedValueOnce([{ address: '93.184.216.34', family: 4 }] as never)
-      .mockResolvedValueOnce([
-        { address: '93.184.216.35', family: 4 },
-        { address: '127.0.0.1', family: 4 },
-      ] as never);
+  it('pins a vetted address, avoids proxies and does not follow a redirect', async () => {
+    lookupMock.mockResolvedValueOnce([{ address: '93.184.216.34', family: 4 }] as never);
     queueResponse(307, { location: 'https://redirect.example/hook' });
 
     await expect(
@@ -82,10 +77,12 @@ describe('webhook security boundaries', () => {
         timeoutMs: 1_000,
         maxResponseBytes: 1_024,
       }),
-    ).rejects.toThrow(/must resolve only to public network addresses/iu);
+    ).rejects.toThrow(/register the final URL/iu);
 
+    expect(httpsRequestMock).toHaveBeenCalledTimes(1);
     const [, options] = httpsRequestMock.mock.calls[0] ?? [];
     expect(options).toMatchObject({
+      agent: false,
       servername: 'receiver.example',
       headers: { Host: 'receiver.example', 'X-Cueq-Signature': 'sha256=test' },
     });

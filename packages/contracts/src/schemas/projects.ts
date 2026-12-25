@@ -1,6 +1,13 @@
 /** Project effort is an allocation of existing attendance, never attendance credit. */
 import { z } from 'zod';
-import { CursorPageSchema, CursorQuerySchema, DateTimeSchema, IdSchema } from './common.js';
+import {
+  CursorPageSchema,
+  CursorQuerySchema,
+  DateSchema,
+  DateTimeSchema,
+  IdSchema,
+  validateWholeMonths,
+} from './common.js';
 export const ProjectQuerySchema = CursorQuerySchema.extend({
   archived: z.enum(['true', 'false']).optional(),
   search: z.string().max(100).optional(),
@@ -17,6 +24,19 @@ export const CreateProjectSchema = z
     budgetHours: z.number().nonnegative().max(1_000_000_000).nullable(),
   })
   .strict();
+/** Code, parent and unit stay fixed: they identify the project and decide who may see it. */
+export const UpdateProjectSchema = CreateProjectSchema.pick({
+  name: true,
+  managerId: true,
+  costCentre: true,
+  fundingReference: true,
+  budgetHours: true,
+})
+  .partial()
+  .strict()
+  .refine((input) => Object.keys(input).length > 0, {
+    message: 'Send at least one field to change.',
+  });
 export const CreateProjectMembershipSchema = z
   .object({
     personId: IdSchema,
@@ -44,12 +64,16 @@ export const ProjectTimeQuerySchema = CursorQuerySchema.extend({
   projectId: IdSchema.optional(),
 });
 export const ProjectReportQuerySchema = z
-  .object({ from: DateTimeSchema, to: DateTimeSchema })
+  .object({ from: DateSchema, to: DateSchema })
   .strict()
-  .refine((v) => Date.parse(v.to) > Date.parse(v.from), { message: 'Invalid report interval' });
+  .superRefine(validateWholeMonths);
 
 export const ProjectSchema = CreateProjectSchema.extend({
   id: IdSchema,
+  /** Names for the ids above; left out in the answers to changes. */
+  managerName: z.string().optional(),
+  organizationUnitName: z.string().optional(),
+  parentName: z.string().nullable().optional(),
   archivedAt: DateTimeSchema.nullable(),
   createdAt: DateTimeSchema,
   updatedAt: DateTimeSchema,
@@ -60,6 +84,8 @@ export const ProjectMembershipSchema = z.object({
   projectId: IdSchema,
   personId: IdSchema,
   assignmentId: IdSchema,
+  personName: z.string().optional(),
+  assignmentLabel: z.string().optional(),
   effectiveFrom: DateTimeSchema,
   effectiveTo: DateTimeSchema.nullable(),
   createdAt: DateTimeSchema,
@@ -96,21 +122,27 @@ export const ProjectReportSchema = z.object({
   code: z.string(),
   name: z.string(),
   parentId: IdSchema.nullable(),
-  from: DateTimeSchema,
-  to: DateTimeSchema,
+  from: DateSchema,
+  to: DateSchema,
   suppression: z.object({
     suppressed: z.boolean(),
     minGroupSize: z.number().int(),
-    population: z.number().int(),
+    population: z.number().int().nullable(),
   }),
+  /** Subprojects are not included: subtracting them would expose a hidden one. */
   totals: z
     .object({
       budgetHours: z.number().nullable(),
+      /** Hours in the requested months. */
       recordedHours: z.number(),
+      /** Hours of the whole project; null if any month outside the range is suppressed. */
+      totalRecordedHours: z.number().nullable(),
+      /** Budget minus the hours of the whole project, whatever months were requested. */
       varianceHours: z.number().nullable(),
     })
     .nullable(),
 });
+/** @public Named in the API's OpenAPI description. */
 export const ProjectArchiveSchema = z.object({ id: IdSchema, archivedAt: DateTimeSchema });
 export type Project = z.infer<typeof ProjectSchema>;
 export type ProjectMembership = z.infer<typeof ProjectMembershipSchema>;

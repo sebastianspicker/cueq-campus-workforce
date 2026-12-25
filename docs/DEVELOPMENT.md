@@ -34,6 +34,9 @@ make setup
 ./scripts/pnpm.sh --filter @cueq/database db:seed:demo
 ```
 
+Both commands, and the other database migration, seed and reset commands, read
+`DATABASE_URL` from `.env`. An exported value wins over the file.
+
 `make setup` does not delete an existing local volume. If Docker cannot start,
 the script continues with the configured `DATABASE_URL`, but that database must
 be reachable for migration deployment to succeed. Use `SKIP_DOCKER=1 make setup`
@@ -50,7 +53,7 @@ The command loads `.env` with Node's environment-file parser and starts:
 
 - the web application at <http://localhost:3000>;
 - the API at <http://localhost:3001>; and
-- Swagger UI at <http://localhost:3001/api/docs> outside production.
+- Swagger UI at <http://localhost:3001/api/docs>, only in development and test.
 
 Set `CUEQ_ENV_FILE` to use another readable environment file. Open
 <http://localhost:3000/de/settings> and leave the API base URL at `/api` to use
@@ -72,13 +75,15 @@ to an untrusted network while it is enabled.
 
 ### Monthly closing in a test session
 
-A closing period in review locks bookings and correction approvals. To fix a
+A closing period in review locks bookings and correction approvals; HR can still
+approve leave that is already requested. To fix a
 blocking checklist item, reopen the period, fix the bookings, prepare the time
-accounts, and start the review again. By default only the hourly cut-off job
-moves a reopened period back to review. The example environment file sets
+accounts, and start the review again. The cut-off job leaves a reopened period
+alone; HR starts that review. The example environment file sets
 `CLOSING_ALLOW_MANUAL_REVIEW_START=true` for local test sessions, so the
-administrator can start the review from the closing page. Keep it `false` in
-shared or production environments.
+administrator can also start the review of any other period from the closing
+page. Keep it `false` in shared or production environments. A period that has
+been exported is changed through a post-close correction, not reopened.
 
 ## Work in one package
 
@@ -114,7 +119,6 @@ Review the resulting diff. Change the source rather than editing these files by
 hand:
 
 - `contracts/openapi/openapi.json`
-- `docs/generated/db-schema.md`
 - `packages/domain/src/generated/schema-contracts.ts`
 
 ## Stop or reset the local environment
@@ -150,6 +154,7 @@ curl -X POST http://localhost:3001/v1/hr/import-runs \
   -d '{"source":"FILE","sourceFile":"people.csv","csv":"externalId,firstName,lastName,email\nE1,Ada,Lovelace,ada@example.test"}'
 ```
 
-The importer preserves existing appointment terms and personnel-owned fields, and
-keeps role, unit and work-time model for columns absent from the CSV header.
-Employment changes require explicit dated reconciliation.
+The importer leaves personnel-owned fields and values of absent columns unchanged.
+A changed unit, supervisor or work-time model needs a `changeDate` and becomes a new
+dated term. [Operations](OPERATIONS.md#import-hr-and-terminal-data) lists the columns
+and the reasons for leaving out a row.

@@ -1,11 +1,8 @@
-/** Low-level webhook transport that follows bounded redirects only after each target passes SSRF checks. */
+/** Low-level webhook transport: one request to a checked address, without redirects or a proxy. */
 import { request as requestHttp } from 'node:http';
-import type { ClientRequest, IncomingMessage, RequestOptions } from 'node:http';
+import type { IncomingMessage, RequestOptions } from 'node:http';
 import { request as requestHttps } from 'node:https';
 import { resolveWebhookDispatchTarget } from './webhook-url.js';
-
-const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-const DEFAULT_MAX_REDIRECTS = 5;
 
 /** Sanitized response metadata returned to webhook delivery code. */
 export interface WebhookHttpResponse {
@@ -13,14 +10,13 @@ export interface WebhookHttpResponse {
   body: string;
 }
 
-/** Dispatch input whose URL is revalidated at each redirect boundary. */
+/** One delivery; the timeout covers name lookup, request and response together. */
 export interface WebhookHttpRequest {
   url: string;
   headers: Record<string, string>;
   body: string;
   timeoutMs: number;
   maxResponseBytes: number;
-  maxRedirects?: number;
 }
 
 function responseBody(response: IncomingMessage, maxBytes: number): Promise<string> {
@@ -56,84 +52,53 @@ function responseBody(response: IncomingMessage, maxBytes: number): Promise<stri
   });
 }
 
-function redirectLocation(response: IncomingMessage): string | null {
-  if (!response.statusCode || !REDIRECT_STATUSES.has(response.statusCode)) {
-    return null;
-  }
-
-  const location = response.headers.location;
-  return typeof location === 'string' && location ? location : null;
-}
-
 function pinnedLookup(address: string, family: 4 | 6): RequestOptions['lookup'] {
   return (_hostname, _options, callback) => callback(null, address, family);
 }
 
-async function requestOnce(input: WebhookHttpRequest): Promise<{
-  response: IncomingMessage;
-  request: ClientRequest;
-  cancelTimeout: () => void;
-}> {
+/** Posts a webhook to the address that passed the check, so a second DNS answer changes nothing. */
+export async function postWebhook(input: WebhookHttpRequest): Promise<WebhookHttpResponse> {
+  const timeout = AbortSignal.timeout(input.timeoutMs);
+  const timedOut = new Promise<never>((_resolve, reject) => {
+    timeout.addEventListener('abort', () => reject(new Error('Webhook request timed out.')), {
+      once: true,
+    });
+  });
+  return Promise.race([deliver(input, timeout), timedOut]);
+}
+
+async function deliver(
+  input: WebhookHttpRequest,
+  signal: AbortSignal,
+): Promise<WebhookHttpResponse> {
   const target = await resolveWebhookDispatchTarget(input.url);
+  signal.throwIfAborted();
   const requestFn = target.url.protocol === 'https:' ? requestHttps : requestHttp;
 
-  return new Promise((resolve, reject) => {
-    let timer: NodeJS.Timeout;
-    const cancelTimeout = () => clearTimeout(timer);
+  const response = await new Promise<IncomingMessage>((resolve, reject) => {
     const request = requestFn(
       target.url,
       {
         method: 'POST',
         headers: { ...input.headers, Host: target.url.host },
+        // The global agent may use a proxy from the environment, which would look the name up again.
+        agent: false,
         lookup: pinnedLookup(target.address, target.family),
         family: target.family,
         servername: target.url.hostname,
+        signal,
       },
-      (response) => resolve({ response, request, cancelTimeout }),
+      resolve,
     );
-    timer = setTimeout(() => {
-      request.destroy(new Error('Webhook request timed out.'));
-    }, input.timeoutMs);
-    timer.unref();
-    request.once('error', (error) => {
-      cancelTimeout();
-      reject(error);
-    });
+    request.once('error', reject);
     request.end(input.body);
   });
-}
 
-/** Posts a webhook with timeout and redirect limits while preserving DNS-rebinding protections. */
-export async function postWebhook(input: WebhookHttpRequest): Promise<WebhookHttpResponse> {
-  const maxRedirects = input.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
-  let destination = input.url;
-
-  for (let redirects = 0; redirects <= maxRedirects; redirects += 1) {
-    const { response, request, cancelTimeout } = await requestOnce({
-      ...input,
-      url: destination,
-    });
-    const location = redirectLocation(response);
-    if (!location) {
-      try {
-        return {
-          status: response.statusCode ?? 0,
-          body: await responseBody(response, input.maxResponseBytes),
-        };
-      } finally {
-        cancelTimeout();
-      }
-    }
-
-    cancelTimeout();
+  const status = response.statusCode ?? 0;
+  if (status >= 300 && status < 400) {
+    // Following it would hand body and signature to a host nobody registered.
     response.destroy();
-    request.destroy();
-    if (redirects === maxRedirects) {
-      request.destroy();
-      throw new Error('Webhook redirect limit exceeded.');
-    }
-    destination = new URL(location, destination).toString();
+    throw new Error('Webhook receiver redirected; register the final URL.');
   }
-
-  throw new Error('Webhook redirect limit exceeded.');
+  return { status, body: await responseBody(response, input.maxResponseBytes) };
 }

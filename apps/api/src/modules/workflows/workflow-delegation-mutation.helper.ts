@@ -1,6 +1,6 @@
 /** Performs workflow-delegation mutations inside a caller-owned transaction. */
 import { BadRequestException, NotFoundException } from '@nestjs/common';
-import type { Prisma, WorkflowType } from '@cueq/database';
+import type { Prisma, WorkflowDelegationRule, WorkflowType } from '@cueq/database';
 import type { AuditHelper } from '../audit/public.js';
 import {
   lockPersonWrites,
@@ -31,6 +31,20 @@ export type UpdateDelegationPayload = {
   isActive?: boolean;
   priority?: number;
 };
+
+/** Everything that says who could approve what, and when. */
+function auditSnapshot(rule: WorkflowDelegationRule) {
+  return {
+    delegatorId: rule.delegatorId,
+    delegateId: rule.delegateId,
+    workflowType: rule.workflowType,
+    organizationUnitId: rule.organizationUnitId,
+    activeFrom: rule.activeFrom.toISOString(),
+    activeTo: rule.activeTo?.toISOString() ?? null,
+    isActive: rule.isActive,
+    priority: rule.priority,
+  };
+}
 
 export async function createWorkflowDelegationInTransaction(
   tx: Prisma.TransactionClient,
@@ -70,16 +84,23 @@ export async function createWorkflowDelegationInTransaction(
       action: 'WORKFLOW_DELEGATION_CREATED',
       entityType: 'WorkflowDelegationRule',
       entityId: created.id,
-      after: {
-        delegatorId: created.delegatorId,
-        delegateId: created.delegateId,
-        workflowType: created.workflowType,
-      },
+      after: auditSnapshot(created),
     },
     tx,
   );
 
   return created;
+}
+
+/** Taking a right away needs no check of the substitute, who may have left in the meantime. */
+function onlyEndsSooner(rule: WorkflowDelegationRule, payload: UpdateDelegationPayload) {
+  const { activeTo, isActive, ...rest } = payload;
+  if (Object.values(rest).some((value) => value !== undefined)) return false;
+  if (activeTo === undefined) return isActive === false;
+  const sooner =
+    activeTo !== null &&
+    (!rule.activeTo || new Date(activeTo).getTime() <= rule.activeTo.getTime());
+  return sooner && (isActive === undefined || !isActive || rule.isActive);
 }
 
 export async function updateWorkflowDelegationInTransaction(
@@ -88,9 +109,10 @@ export async function updateWorkflowDelegationInTransaction(
   actorId: string,
   id: string,
   payload: UpdateDelegationPayload,
+  ownerId?: string,
 ) {
   await lockPolicyWritesExclusive(tx, WORKFLOW_ROUTING_LOCK_SCOPE);
-  const currentAtWrite = await getDelegationForMutation(tx, id);
+  const currentAtWrite = await getDelegationForMutation(tx, id, ownerId);
 
   const nextDelegateId = payload.delegateId ?? currentAtWrite.delegateId;
   await lockPersonWrites(tx, [currentAtWrite.delegatorId, nextDelegateId]);
@@ -114,15 +136,17 @@ export async function updateWorkflowDelegationInTransaction(
     payload.organizationUnitId === undefined
       ? currentAtWrite.organizationUnitId
       : payload.organizationUnitId;
-  await ensureValidDelegationTarget(
-    {
-      delegatorId: currentAtWrite.delegatorId,
-      delegateId: nextDelegateId,
-      workflowType: nextWorkflowType ?? null,
-      organizationUnitId: nextOrganizationUnitId,
-    },
-    tx,
-  );
+  if (!onlyEndsSooner(currentAtWrite, payload)) {
+    await ensureValidDelegationTarget(
+      {
+        delegatorId: currentAtWrite.delegatorId,
+        delegateId: nextDelegateId,
+        workflowType: nextWorkflowType ?? null,
+        organizationUnitId: nextOrganizationUnitId,
+      },
+      tx,
+    );
+  }
 
   const updated = await tx.workflowDelegationRule.update({
     where: { id },
@@ -148,16 +172,8 @@ export async function updateWorkflowDelegationInTransaction(
       action: 'WORKFLOW_DELEGATION_UPDATED',
       entityType: 'WorkflowDelegationRule',
       entityId: updated.id,
-      before: {
-        delegateId: currentAtWrite.delegateId,
-        workflowType: currentAtWrite.workflowType,
-        organizationUnitId: currentAtWrite.organizationUnitId,
-      },
-      after: {
-        delegateId: updated.delegateId,
-        workflowType: updated.workflowType,
-        organizationUnitId: updated.organizationUnitId,
-      },
+      before: auditSnapshot(currentAtWrite),
+      after: auditSnapshot(updated),
     },
     tx,
   );
@@ -170,9 +186,10 @@ export async function deleteWorkflowDelegationInTransaction(
   auditHelper: DelegationAudit,
   actorId: string,
   id: string,
+  ownerId?: string,
 ) {
   await lockPolicyWritesExclusive(tx, WORKFLOW_ROUTING_LOCK_SCOPE);
-  const currentAtWrite = await getDelegationForMutation(tx, id);
+  const currentAtWrite = await getDelegationForMutation(tx, id, ownerId);
 
   await tx.workflowDelegationRule.delete({ where: { id } });
   await auditHelper.appendAudit(
@@ -181,18 +198,20 @@ export async function deleteWorkflowDelegationInTransaction(
       action: 'WORKFLOW_DELEGATION_DELETED',
       entityType: 'WorkflowDelegationRule',
       entityId: id,
-      before: {
-        delegatorId: currentAtWrite.delegatorId,
-        delegateId: currentAtWrite.delegateId,
-      },
+      before: auditSnapshot(currentAtWrite),
     },
     tx,
   );
 }
 
-async function getDelegationForMutation(tx: Prisma.TransactionClient, id: string) {
+/** With an owner, other people's rules do not exist for the caller. */
+async function getDelegationForMutation(
+  tx: Prisma.TransactionClient,
+  id: string,
+  ownerId?: string,
+) {
   const delegation = await tx.workflowDelegationRule.findUnique({ where: { id } });
-  if (!delegation) {
+  if (!delegation || (ownerId && delegation.delegatorId !== ownerId)) {
     throw new NotFoundException('Delegation rule not found.');
   }
 

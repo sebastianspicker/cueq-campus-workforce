@@ -1,19 +1,18 @@
 /** Application helper for deterministic monthly-closing checklist evaluation. */
 import { Inject, Injectable } from '@nestjs/common';
-import { TimeTypeCategory } from '@cueq/database';
 import { PrismaService } from '../../persistence/prisma.service.js';
 import type { AuthenticatedIdentity } from '../../platform/auth/auth.types.js';
-import type { ClosingDb } from './closing-checklist-metrics.js';
+import type { ChecklistPeriod, ClosingDb } from './closing-checklist-metrics.js';
 import {
+  emitChecklistViolation,
+  evaluateClosingChecklist,
   executeClosingChecklist,
+  executeClosingChecklistFindings,
+  type ClosingChecklist,
   type ClosingChecklistResponse,
 } from './closing-checklist-execution.js';
 import { EventOutboxHelper } from '../audit/public.js';
-import { AssignmentHelper, PersonHelper } from '../people/public.js';
-import {
-  buildRosterPlanVsActualFromBookings,
-  type RosterWithPlanShifts,
-} from '../../application/roster/plan-vs-actual-coverage.js';
+import { PersonHelper } from '../people/public.js';
 import { TimeThresholdPolicyHelper } from '../policy/public.js';
 import { TIME_ACCOUNTS_PORT, type TimeAccountsPort } from '../attendance/public.js';
 
@@ -22,63 +21,35 @@ export class ClosingChecklistHelper {
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(PersonHelper) private readonly personHelper: PersonHelper,
-    @Inject(AssignmentHelper) private readonly assignmentHelper: AssignmentHelper,
     @Inject(EventOutboxHelper) private readonly eventOutboxHelper: EventOutboxHelper,
     @Inject(TimeThresholdPolicyHelper)
     private readonly timeThresholdPolicyHelper: TimeThresholdPolicyHelper,
     @Inject(TIME_ACCOUNTS_PORT) private readonly timeAccounts: TimeAccountsPort,
   ) {}
 
-  async buildPlanVsActualForRoster(roster: RosterWithPlanShifts, db: ClosingDb = this.prisma) {
-    const bookings = await db.booking.findMany({
-      where: {
-        assignment: {
-          terms: {
-            some: {
-              organizationUnitId: roster.organizationUnitId,
-              AND: [
-                { OR: [{ effectiveFrom: null }, { effectiveFrom: { lt: roster.periodEnd } }] },
-                { OR: [{ effectiveTo: null }, { effectiveTo: { gt: roster.periodStart } }] },
-              ],
-            },
-          },
-        },
-        timeType: {
-          category: { in: [TimeTypeCategory.WORK, TimeTypeCategory.DEPLOYMENT] },
-        },
-        startTime: { lt: roster.periodEnd },
-        endTime: { gt: roster.periodStart },
-      },
-      select: {
-        personId: true,
-        assignmentId: true,
-        startTime: true,
-        endTime: true,
-        timeType: { select: { category: true } },
-      },
-    });
-    const eligible = [];
-    for (const booking of bookings) {
-      const employment = await this.assignmentHelper.resolveInterval(
-        booking.personId,
-        booking.startTime,
-        booking.endTime ?? undefined,
-        booking.assignmentId,
-        db,
-      );
-      if (employment.organizationUnitId === roster.organizationUnitId) eligible.push(booking);
-    }
-    return buildRosterPlanVsActualFromBookings(roster, eligible);
-  }
-
-  async closingChecklist(
+  closingChecklist(
     user: AuthenticatedIdentity,
     closingPeriodId: string,
-    db: ClosingDb = this.prisma,
-    emitViolationEvent = true,
   ): Promise<ClosingChecklistResponse> {
-    // prettier-ignore
-    return executeClosingChecklist(this.dependencies(), user, closingPeriodId, db, emitViolationEvent);
+    return executeClosingChecklist(this.dependencies(), user, closingPeriodId);
+  }
+
+  closingChecklistFindings(
+    user: AuthenticatedIdentity,
+    closingPeriodId: string,
+    code: string,
+    query: unknown,
+  ) {
+    return executeClosingChecklistFindings(this.dependencies(), user, closingPeriodId, code, query);
+  }
+
+  /** The checklist a decision rests on, computed in the deciding transaction. */
+  async evaluate(tx: ClosingDb, period: ChecklistPeriod): Promise<ClosingChecklist> {
+    return (await evaluateClosingChecklist(this.dependencies(), tx, period)).checklist;
+  }
+
+  reportViolations(period: ChecklistPeriod, checklist: ClosingChecklist, db?: ClosingDb) {
+    return emitChecklistViolation(this.eventOutboxHelper, period, checklist, db);
   }
 
   private dependencies() {

@@ -2,6 +2,7 @@
 import { prisma } from '@cueq/database';
 import {
   runWebhookSecretMigration,
+  webhookSecretMigrationFailure,
   type WebhookSecretMigrationDatabase,
 } from '../modules/integrations/public.js';
 import { parseWebhookSecretMigrationMode } from './webhook-secret-migration-args.js';
@@ -17,8 +18,10 @@ async function main(): Promise<void> {
       },
     );
     process.stdout.write(`${JSON.stringify(report)}\n`);
-  } catch {
-    process.stderr.write('Webhook secret migration failed; the transaction was rolled back.\n');
+  } catch (error) {
+    process.stderr.write(
+      `${webhookSecretMigrationFailure(error)} The transaction was rolled back.\n`,
+    );
     process.exitCode = 1;
   } finally {
     await prisma.$disconnect();

@@ -1,6 +1,11 @@
 {
   "$schema": "https://turbo.build/schema.json",
-  "globalDependencies": ["eslint.config.mjs", "tsconfig.base.json", "pnpm-workspace.yaml"],
+  "globalDependencies": [
+    "eslint.config.mjs",
+    "tsconfig.json",
+    "tsconfig.node.json",
+    "pnpm-workspace.yaml"
+  ],
   "globalEnv": ["NODE_ENV"],
   "tasks": {
     "build": {
@@ -10,34 +15,92 @@
     "dev": {
       "cache": false,
       "persistent": true,
-      "env": ["DATABASE_URL"]
+      "env": ["DATABASE_URL"],
+      "passThroughEnv": [
+        "PORT",
+        "CUEQ_DEV_HOST",
+        "CUEQ_API_ORIGIN",
+        "CORS_ORIGINS",
+        "CORS_ALLOW_CREDENTIALS",
+        "AUTH_PROVIDER",
+        "AUTH_MODE",
+        "OIDC_ISSUER_URL",
+        "OIDC_CLIENT_ID",
+        "OIDC_JWKS_URI",
+        "AUTH_SUBJECT_CLAIM",
+        "SAML_ISSUER",
+        "SAML_AUDIENCE",
+        "SAML_JWT_SECRET",
+        "TERMINAL_GATEWAY_TOKEN",
+        "HR_IMPORT_ASSIGNABLE_ROLES",
+        "HR_IMPORT_TOKEN",
+        "HR_PROVIDER_MODE",
+        "HR_MASTER_API_URL",
+        "HR_MASTER_API_TOKEN",
+        "HR_MASTER_API_TIMEOUT_MS",
+        "WEBHOOK_SECRET_ENCRYPTION_KEY",
+        "WEBHOOK_SECRET_PREVIOUS_ENCRYPTION_KEY",
+        "WEBHOOK_ALLOW_PRIVATE_TARGETS",
+        "WEBHOOK_DISPATCH_BATCH_SIZE",
+        "WEBHOOK_MAX_ATTEMPTS",
+        "WEBHOOK_REQUEST_TIMEOUT_MS",
+        "WEBHOOK_CLAIM_LEASE_MS",
+        "WEBHOOK_AUTO_DISPATCH_SECONDS",
+        "WEBHOOK_EVENT_RETENTION_DAYS",
+        "CLOSING_AUTO_CUTOFF_ENABLED",
+        "CLOSING_ALLOW_MANUAL_REVIEW_START",
+        "CLOSING_CUTOFF_DAY",
+        "CLOSING_CUTOFF_HOUR",
+        "CLOSING_TIMEZONE",
+        "CLOSING_BOOKING_GAP_MINUTES",
+        "CLOSING_BALANCE_ANOMALY_HOURS",
+        "REPORT_MIN_GROUP_SIZE",
+        "DOCUMENT_STORAGE_ROOT",
+        "DOCUMENT_ENCRYPTION_KEYS",
+        "DOCUMENT_ACTIVE_KEY_ID",
+        "DOCUMENT_REMINDER_DAYS"
+      ]
     },
     "lint": {
-      "dependsOn": ["^build"]
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "src/**/__tests__/**"]
     },
     "lint:fix": {
       "dependsOn": ["^build"],
       "cache": false
     },
     "typecheck": {
-      "dependsOn": ["^build"]
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "src/**/__tests__/**"]
     },
     "test": {
       "dependsOn": ["^build"],
       "env": ["CUEQ_INCLUDE_SPECIALIZED_TESTS"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/scripts/check-architecture.mjs"]
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "src/**/__tests__/**",
+        "$TURBO_ROOT$/apps/api/src/**",
+        "$TURBO_ROOT$/contracts/openapi/openapi.json",
+        "$TURBO_ROOT$/packages/database/prisma/**",
+        "$TURBO_ROOT$/packages/database/scripts/**",
+        "$TURBO_ROOT$/scripts/check-architecture.mjs"
+      ]
     },
     "test:coverage": {
       "dependsOn": ["^build"],
       "outputs": ["coverage/**"],
       "env": ["CUEQ_INCLUDE_SPECIALIZED_TESTS"],
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/scripts/check-architecture.mjs"]
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "src/**/__tests__/**",
+        "$TURBO_ROOT$/apps/api/src/**",
+        "$TURBO_ROOT$/contracts/openapi/openapi.json",
+        "$TURBO_ROOT$/packages/database/prisma/**",
+        "$TURBO_ROOT$/packages/database/scripts/**",
+        "$TURBO_ROOT$/scripts/check-architecture.mjs"
+      ]
     },
     "db:generate": {
-      "cache": false,
-      "env": ["DATABASE_URL"]
-    },
-    "db:push": {
       "cache": false,
       "env": ["DATABASE_URL"]
     },
@@ -61,9 +124,13 @@
       "cache": false,
       "env": ["DATABASE_URL"]
     },
+    "@cueq/database#test": {
+      "dependsOn": ["build"]
+    },
     "@cueq/web#build": {
       "dependsOn": ["^build"],
       "outputs": [".next/**", "!.next/cache/**"],
+      "env": ["CUEQ_API_ORIGIN"],
       "inputs": ["$TURBO_DEFAULT$", ".env*"]
     }
   }

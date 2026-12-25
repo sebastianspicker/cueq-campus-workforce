@@ -1,117 +1,89 @@
+/* Tokens, typography and bare elements. Direction "Tafel":
+   board green = brand, recorded time, main action, done
+   chalk yellow = "now" and "your turn", nothing else
+   Every state is also written out; color never carries it alone. */
+@font-face {
+  font-family: 'Atkinson Hyperlegible Next';
+  src: url('./fonts/atkinson-next-latin.woff2') format('woff2');
+  font-weight: 200 800;
+  font-display: swap;
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: 'Atkinson Hyperlegible Next';
+  src: url('./fonts/atkinson-next-latin-ext.woff2') format('woff2');
+  font-weight: 200 800;
+  font-display: swap;
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1E00-1E9F, U+1EF2-1EFF,
+    U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
 :root {
   color-scheme: light;
 
-  --cq-bg: rgb(238 241 240);
-  --cq-surface: rgb(253 254 254);
-  --cq-surface-solid: rgb(253 254 254);
-  --cq-surface-elevated: rgb(247 249 248);
-  --cq-surface-subtle: rgb(243 246 245);
-  --cq-border: rgb(16 24 31 / 10%);
-  --cq-border-strong: rgb(85 99 109 / 62%);
-  --cq-text: rgb(19 28 36);
-  --cq-text-muted: rgb(85 99 109);
-  --cq-accent: rgb(10 107 113);
-  --cq-accent-hover: rgb(8 90 95);
-  --cq-accent-soft: rgb(10 107 113 / 9%);
-  --cq-on-accent: rgb(255 255 255);
-  --cq-focus: rgb(8 126 164);
-  --cq-current: rgb(167 55 55);
-  --cq-work: rgb(207 228 223);
-  --cq-ok: rgb(22 112 75);
-  --cq-ok-soft: rgb(227 243 235);
-  --cq-ok-border: rgb(138 197 170);
-  --cq-error: rgb(167 55 55);
-  --cq-error-soft: rgb(249 231 231);
-  --cq-error-border: rgb(221 167 167);
-  --cq-warn: rgb(138 90 8);
-  --cq-warn-soft: rgb(247 237 214);
-  --cq-warn-border: rgb(216 188 128);
-  --cq-info: rgb(7 99 113);
-  --cq-info-soft: rgb(220 238 241);
-  --cq-info-border: rgb(147 196 207);
-  --cq-neutral: rgb(75 92 99);
-  --cq-neutral-soft: rgb(234 240 242);
-  --cq-neutral-border: rgb(200 211 215);
-  --cq-radius-sm: 7px;
-  --cq-radius-md: 10px;
-  --cq-radius-lg: 14px;
-  --cq-shadow-float: 0 1px 2px rgb(16 24 31 / 6%), 0 8px 28px rgb(16 24 31 / 13%);
-  --cq-ease: cubic-bezier(0.16, 1, 0.3, 1);
-  --cq-duration-fast: 180ms;
-  --cq-duration-standard: 220ms;
+  --cq-board: #17453b;
+  --cq-on-board: #fff;
+  --cq-on-board-muted: #d5e4df;
+  --cq-chalk: #ffd43b;
+  --cq-on-chalk: #14211d;
+
+  --cq-bg: #fff;
+  --cq-surface: #fff;
+  --cq-surface-subtle: #f1f5f4;
+  --cq-border: #cbd5d1;
+  --cq-border-soft: #e6ecea;
+  --cq-border-strong: #6b7c76;
+  --cq-text: #14211d;
+  --cq-text-muted: #4c5c56;
+  --cq-accent: #17453b;
+  --cq-accent-hover: #0f332b;
+  --cq-on-accent: #fff;
+  --cq-focus: #14211d;
+  --cq-error: #b3261e;
+  --cq-radius: 4px;
+  --cq-radius-block: 2px;
+  --cq-gutter: max(clamp(1rem, 3vw, 2.5rem), calc((100vw - 90rem) / 2));
 }
 
 :root[data-theme='dark'] {
   color-scheme: dark;
 
-  --cq-bg: rgb(19 26 28);
-  --cq-surface: rgb(28 38 41);
-  --cq-surface-solid: rgb(28 38 41);
-  --cq-surface-elevated: rgb(24 33 35);
-  --cq-surface-subtle: rgb(34 45 48);
-  --cq-border: rgb(238 243 243 / 11%);
-  --cq-border-strong: rgb(163 178 183 / 70%);
-  --cq-text: rgb(235 241 242);
-  --cq-text-muted: rgb(163 178 183);
-  --cq-accent: rgb(111 190 203);
-  --cq-accent-hover: rgb(140 207 217);
-  --cq-accent-soft: rgb(111 190 203 / 13%);
-  --cq-on-accent: rgb(16 23 25);
-  --cq-focus: rgb(114 201 223);
-  --cq-current: rgb(240 160 160);
-  --cq-work: rgb(42 74 68);
-  --cq-ok: rgb(117 201 158);
-  --cq-ok-soft: rgb(29 58 46);
-  --cq-ok-border: rgb(71 124 97);
-  --cq-error: rgb(240 160 160);
-  --cq-error-soft: rgb(67 39 39);
-  --cq-error-border: rgb(134 80 80);
-  --cq-warn: rgb(226 189 115);
-  --cq-warn-soft: rgb(61 50 31);
-  --cq-warn-border: rgb(119 97 58);
-  --cq-info: rgb(139 203 217);
-  --cq-info-soft: rgb(32 61 68);
-  --cq-info-border: rgb(71 121 133);
-  --cq-neutral: rgb(182 197 202);
-  --cq-neutral-soft: rgb(32 45 49);
-  --cq-neutral-border: rgb(64 81 88);
+  --cq-bg: #101a17;
+  --cq-surface: #101a17;
+  --cq-surface-subtle: #182521;
+  --cq-border: #3a4a45;
+  --cq-border-soft: #26332f;
+  --cq-border-strong: #84968f;
+  --cq-text: #edf3f1;
+  --cq-text-muted: #a9bab4;
+  --cq-accent: #35957d;
+  --cq-accent-hover: #46ab91;
+  --cq-on-accent: #06120e;
+  --cq-focus: #ffd43b;
+  --cq-error: #ff8f86;
 }
 
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) {
+  :root:not([data-theme='light'], [data-theme='dark']) {
     color-scheme: dark;
 
-    --cq-bg: rgb(19 26 28);
-    --cq-surface: rgb(28 38 41);
-    --cq-surface-solid: rgb(28 38 41);
-    --cq-surface-elevated: rgb(24 33 35);
-    --cq-surface-subtle: rgb(34 45 48);
-    --cq-border: rgb(238 243 243 / 11%);
-    --cq-border-strong: rgb(163 178 183 / 70%);
-    --cq-text: rgb(235 241 242);
-    --cq-text-muted: rgb(163 178 183);
-    --cq-accent: rgb(111 190 203);
-    --cq-accent-hover: rgb(140 207 217);
-    --cq-accent-soft: rgb(111 190 203 / 13%);
-    --cq-on-accent: rgb(16 23 25);
-    --cq-focus: rgb(114 201 223);
-    --cq-current: rgb(240 160 160);
-    --cq-work: rgb(42 74 68);
-    --cq-ok: rgb(117 201 158);
-    --cq-ok-soft: rgb(29 58 46);
-    --cq-ok-border: rgb(71 124 97);
-    --cq-error: rgb(240 160 160);
-    --cq-error-soft: rgb(67 39 39);
-    --cq-error-border: rgb(134 80 80);
-    --cq-warn: rgb(226 189 115);
-    --cq-warn-soft: rgb(61 50 31);
-    --cq-warn-border: rgb(119 97 58);
-    --cq-info: rgb(139 203 217);
-    --cq-info-soft: rgb(32 61 68);
-    --cq-info-border: rgb(71 121 133);
-    --cq-neutral: rgb(182 197 202);
-    --cq-neutral-soft: rgb(32 45 49);
-    --cq-neutral-border: rgb(64 81 88);
+    --cq-bg: #101a17;
+    --cq-surface: #101a17;
+    --cq-surface-subtle: #182521;
+    --cq-border: #3a4a45;
+    --cq-border-soft: #26332f;
+    --cq-border-strong: #84968f;
+    --cq-text: #edf3f1;
+    --cq-text-muted: #a9bab4;
+    --cq-accent: #35957d;
+    --cq-accent-hover: #46ab91;
+    --cq-on-accent: #06120e;
+    --cq-focus: #ffd43b;
+    --cq-error: #ff8f86;
   }
 }
 
@@ -124,7 +96,6 @@
 html {
   min-width: 20rem;
   background: var(--cq-bg);
-  font-size: 16px;
 }
 
 body {
@@ -132,61 +103,83 @@ body {
   margin: 0;
   background: var(--cq-bg);
   color: var(--cq-text);
-  font-family:
-    system-ui,
-    -apple-system,
-    BlinkMacSystemFont,
-    'Segoe UI',
-    sans-serif;
-  font-size: 0.875rem;
-  line-height: 1.5;
-  -webkit-font-smoothing: antialiased;
+  font-family: 'Atkinson Hyperlegible Next', 'Segoe UI', system-ui, sans-serif;
+  font-size: 1.0625rem;
+  line-height: 1.45;
 }
 
-button,
-input,
-select,
-textarea {
-  font: inherit;
+h1,
+h2,
+h3,
+p {
+  margin: 0;
 }
 
-button,
-input,
-select,
-textarea,
-a {
-  -webkit-tap-highlight-color: transparent;
+h1 {
+  font-size: clamp(1.75rem, 1.3rem + 1.8vw, 2.625rem);
+  font-weight: 720;
+  letter-spacing: -0.012em;
+  line-height: 1.08;
+  text-wrap: balance;
+}
+
+h2 {
+  font-size: 1.5rem;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+h3 {
+  font-size: 1.125rem;
+  font-weight: 680;
+  line-height: 1.3;
+}
+
+p {
+  max-width: 72ch;
+  text-wrap: pretty;
 }
 
 a {
   color: inherit;
+  text-underline-offset: 0.18em;
+}
+
+time,
+table,
+input,
+output {
+  font-variant-numeric: tabular-nums;
 }
 
 button,
 input,
 select,
 textarea {
-  border: 1px solid var(--cq-border);
-  border-radius: var(--cq-radius-md);
-}
-
-button,
-input,
-select {
-  min-height: 2.5rem;
+  min-height: 2.75rem;
+  border: 1.5px solid var(--cq-border-strong);
+  border-radius: var(--cq-radius);
+  font: inherit;
 }
 
 input,
 select,
 textarea {
   width: 100%;
-  padding: 0.55rem 0.75rem;
+  padding: 0.5rem 0.75rem;
   background: var(--cq-surface);
   color: var(--cq-text);
 }
 
+input[type='checkbox'],
+input[type='radio'] {
+  width: 1.25rem;
+  min-height: 1.25rem;
+  accent-color: var(--cq-accent);
+}
+
 textarea {
-  min-height: 7rem;
+  min-height: 6.5rem;
   resize: vertical;
 }
 
@@ -197,16 +190,12 @@ textarea::placeholder {
 }
 
 button {
-  padding: 0.55rem 1rem;
+  padding: 0.55rem 1.125rem;
   border-color: var(--cq-accent);
   background: var(--cq-accent);
   color: var(--cq-on-accent);
   font-weight: 650;
   cursor: pointer;
-  transition:
-    background var(--cq-duration-fast) var(--cq-ease),
-    border-color var(--cq-duration-fast) var(--cq-ease),
-    color var(--cq-duration-fast) var(--cq-ease);
 }
 
 button:hover:not(:disabled) {
@@ -216,72 +205,40 @@ button:hover:not(:disabled) {
 
 button:disabled {
   border-color: var(--cq-border);
-  background: var(--cq-surface-subtle);
+  background: transparent;
   color: var(--cq-text-muted);
   cursor: not-allowed;
-  opacity: 0.82;
+}
+
+summary {
+  width: fit-content;
+  padding-block: 0.625rem;
+  font-weight: 650;
+  cursor: pointer;
 }
 
 :focus-visible {
-  outline: 2px solid var(--cq-focus);
+  outline: 3px solid var(--cq-focus);
   outline-offset: 2px;
 }
 
-h1,
-h2,
-h3,
-p {
-  margin-top: 0;
+/* Headings take the focus for screen readers only; nothing can be done with them. */
+[tabindex='-1']:focus-visible {
+  outline: 0;
 }
 
-h1,
-h2,
-h3 {
-  color: var(--cq-text);
-  line-height: 1.25;
-  text-wrap: balance;
-}
-
-h1 {
-  margin-bottom: 0.5rem;
-  font-size: 1.625rem;
-  font-weight: 690;
-  letter-spacing: -0.022em;
-}
-
-h2 {
-  margin-bottom: 0.75rem;
-  font-size: 0.9375rem;
+legend {
+  padding: 0;
   font-weight: 650;
-  letter-spacing: -0.01em;
 }
 
-h3 {
-  margin-bottom: 0.5rem;
-  font-size: 1rem;
-}
-
-p {
-  max-width: 72ch;
-  text-wrap: pretty;
-}
-
-.cq-skip-link {
-  position: fixed;
-  z-index: 50;
-  top: 0.75rem;
-  left: 0.75rem;
-  padding: 0.6rem 0.8rem;
-  border-radius: var(--cq-radius-md);
-  background: var(--cq-text);
-  color: var(--cq-surface);
-  transform: translateY(-180%);
-}
-
-.cq-skip-link:focus {
-  transform: translateY(0);
-}
-
-.cq-app-shell {
-  min-height: 100vh;
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

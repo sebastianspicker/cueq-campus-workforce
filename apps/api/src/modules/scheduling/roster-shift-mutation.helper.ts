@@ -1,7 +1,12 @@
 /** Performs transactional roster-shift create, update, and delete workflows. */
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import type { Person, Shift, ShiftAssignment } from '@cueq/database';
-import { CreateShiftSchema, UpdateShiftSchema } from '@cueq/contracts';
+import { CreateShiftSchema, RosterChangeQuerySchema, UpdateShiftSchema } from '@cueq/contracts';
+import type { InboxNotificationsPort } from '../../application/ports/inbox-notifications.port.js';
+import type { TimeThresholdPolicyHelper } from '../policy/public.js';
+import { assertPersonAvailableForShift } from './roster-availability.helper.js';
+import { askSwapColleaguesAgain, notifyRosterPeople } from './roster-notifications.js';
+import { assertRosterIsEditable } from './roster-shift.helper.js';
 import type { AuthenticatedIdentity } from '../../platform/auth/auth.types.js';
 import type { PrismaService } from '../../persistence/prisma.service.js';
 import type { AuditHelper } from '../audit/public.js';
@@ -11,6 +16,7 @@ import {
   lockPersonWrites,
   lockRosterWrites,
 } from '../../platform/transactions/transaction-lock.helper.js';
+import { parseRequest } from '../../platform/http/validation/zod-validation.pipe.js';
 
 type ShiftWithAssignmentPeople = Shift & {
   assignments: Array<ShiftAssignment & { person: Pick<Person, 'firstName' | 'lastName'> }>;
@@ -34,7 +40,8 @@ type RosterShiftMutationDependencies = {
     actorOrganizationUnitId: string,
     rosterOrganizationUnitId: string,
   ) => void;
-  assertRosterIsDraft: (status: string) => void;
+  thresholds: Pick<TimeThresholdPolicyHelper, 'getThresholdsAt'>;
+  notifications: InboxNotificationsPort;
   assertShiftInsideRoster: (
     roster: { periodStart: Date; periodEnd: Date },
     start: Date,
@@ -78,7 +85,7 @@ export async function createRosterShiftMutation(
   payload: unknown,
 ) {
   const actor = await dependencies.personForUser(user);
-  const parsed = CreateShiftSchema.parse(payload);
+  const parsed = parseRequest(CreateShiftSchema, payload);
 
   const roster = await dependencies.prisma.roster.findUnique({
     where: { id: rosterId },
@@ -96,10 +103,9 @@ export async function createRosterShiftMutation(
   }
 
   dependencies.assertCanWriteRoster(user, actor.organizationUnitId, roster.organizationUnitId);
-  dependencies.assertRosterIsDraft(roster.status);
-
   const startTime = new Date(parsed.startTime);
   const endTime = new Date(parsed.endTime);
+  assertRosterIsEditable(roster.status, parsed.reason, startTime);
   dependencies.assertShiftInsideRoster(roster, startTime, endTime);
   const closingAttempt = {
     actorId: actor.id,
@@ -143,7 +149,7 @@ export async function createRosterShiftMutation(
         actor.organizationUnitId,
         currentRoster.organizationUnitId,
       );
-      dependencies.assertRosterIsDraft(currentRoster.status);
+      assertRosterIsEditable(currentRoster.status, parsed.reason, startTime);
       dependencies.assertShiftInsideRoster(currentRoster, startTime, endTime);
 
       const created = await tx.shift.create({
@@ -176,6 +182,7 @@ export async function createRosterShiftMutation(
             shiftType: created.shiftType,
             minStaffing: created.minStaffing,
           },
+          reason: parsed.reason,
         },
         tx,
       );
@@ -197,7 +204,7 @@ export async function updateRosterShiftMutation(
   payload: unknown,
 ) {
   const actor = await dependencies.personForUser(user);
-  const parsed = UpdateShiftSchema.parse(payload);
+  const parsed = parseRequest(UpdateShiftSchema, payload);
 
   const shift = await dependencies.prisma.shift.findFirst({
     where: { id: shiftId, rosterId },
@@ -224,10 +231,9 @@ export async function updateRosterShiftMutation(
     actor.organizationUnitId,
     shift.roster.organizationUnitId,
   );
-  dependencies.assertRosterIsDraft(shift.roster.status);
-
   const nextStartTime = parsed.startTime ? new Date(parsed.startTime) : shift.startTime;
   const nextEndTime = parsed.endTime ? new Date(parsed.endTime) : shift.endTime;
+  assertRosterIsEditable(shift.roster.status, parsed.reason, shift.startTime, nextStartTime);
   dependencies.assertShiftInsideRoster(shift.roster, nextStartTime, nextEndTime);
   const sourceGuard = {
     organizationUnitId: shift.roster.organizationUnitId,
@@ -299,7 +305,9 @@ export async function updateRosterShiftMutation(
               status: true,
             },
           },
-          assignments: true,
+          assignments: {
+            include: { person: { select: { firstName: true, lastName: true } } },
+          },
         },
       });
 
@@ -324,11 +332,28 @@ export async function updateRosterShiftMutation(
         actor.organizationUnitId,
         current.roster.organizationUnitId,
       );
-      dependencies.assertRosterIsDraft(current.roster.status);
+      assertRosterIsEditable(
+        current.roster.status,
+        parsed.reason,
+        current.startTime,
+        currentStartTime,
+      );
       const assignedPersonIds = current.assignments.map((assignment) => assignment.personId);
       await lockPersonWrites(tx, assignedPersonIds);
       dependencies.assertShiftInsideRoster(current.roster, currentStartTime, currentEndTime);
 
+      const next = {
+        id: current.id,
+        startTime: currentStartTime,
+        endTime: currentEndTime,
+        shiftType: parsed.shiftType ?? current.shiftType,
+      };
+      // What the assigned people would notice; the staffing target is not theirs to check.
+      const isMoved =
+        next.startTime.getTime() !== current.startTime.getTime() ||
+        next.endTime.getTime() !== current.endTime.getTime() ||
+        next.shiftType !== current.shiftType;
+      const thresholds = await dependencies.thresholds.getThresholdsAt(currentStartTime, tx);
       for (const assignment of current.assignments) {
         const resolved = await dependencies.assignmentHelper.resolveInterval(
           assignment.personId,
@@ -336,6 +361,7 @@ export async function updateRosterShiftMutation(
           currentEndTime,
           assignment.assignmentId,
           tx,
+          { termsAtStart: true },
         );
         if (resolved.organizationUnitId !== current.roster.organizationUnitId) {
           throw new BadRequestException(
@@ -348,6 +374,18 @@ export async function updateRosterShiftMutation(
           currentEndTime,
           current.id,
           tx,
+        );
+        if (!isMoved) continue;
+        await assertPersonAvailableForShift(tx, assignment, next, thresholds).catch(
+          (error: unknown) => {
+            if (!(error instanceof ConflictException)) throw error;
+            const { firstName, lastName } = assignment.person;
+            throw new ConflictException({
+              ...(error.getResponse() as object),
+              message: `${firstName} ${lastName}: ${error.message}`,
+              personId: assignment.personId,
+            });
+          },
         );
       }
 
@@ -386,9 +424,14 @@ export async function updateRosterShiftMutation(
             shiftType: changed.shiftType,
             minStaffing: changed.minStaffing,
           },
+          reason: parsed.reason,
         },
         tx,
       );
+      await askSwapColleaguesAgain(dependencies.notifications, tx, current, next);
+      if (current.roster.status === 'PUBLISHED' && isMoved) {
+        await notifyRosterPeople(dependencies.notifications, tx, rosterId, assignedPersonIds);
+      }
 
       return changed;
     })
@@ -404,8 +447,10 @@ export async function deleteRosterShiftMutation(
   user: AuthenticatedIdentity,
   rosterId: string,
   shiftId: string,
+  query?: unknown,
 ) {
   const actor = await dependencies.personForUser(user);
+  const { reason } = parseRequest(RosterChangeQuerySchema, query ?? {});
 
   const shift = await dependencies.prisma.shift.findFirst({
     where: { id: shiftId, rosterId },
@@ -428,7 +473,7 @@ export async function deleteRosterShiftMutation(
     actor.organizationUnitId,
     shift.roster.organizationUnitId,
   );
-  dependencies.assertRosterIsDraft(shift.roster.status);
+  assertRosterIsEditable(shift.roster.status, reason, shift.startTime);
   const closingAttempt = {
     actorId: actor.id,
     organizationUnitId: shift.roster.organizationUnitId,
@@ -474,7 +519,7 @@ export async function deleteRosterShiftMutation(
         actor.organizationUnitId,
         current.roster.organizationUnitId,
       );
-      dependencies.assertRosterIsDraft(current.roster.status);
+      assertRosterIsEditable(current.roster.status, reason, current.startTime);
       await lockPersonWrites(
         tx,
         current.assignments.map((assignment) => assignment.personId),
@@ -491,10 +536,24 @@ export async function deleteRosterShiftMutation(
           action: 'SHIFT_DELETED',
           entityType: 'Shift',
           entityId: current.id,
-          before: { rosterId },
+          before: {
+            rosterId,
+            startTime: current.startTime.toISOString(),
+            endTime: current.endTime.toISOString(),
+            personIds: current.assignments.map((assignment) => assignment.personId),
+          },
+          reason,
         },
         tx,
       );
+      if (current.roster.status === 'PUBLISHED') {
+        await notifyRosterPeople(
+          dependencies.notifications,
+          tx,
+          rosterId,
+          current.assignments.map((assignment) => assignment.personId),
+        );
+      }
     })
     .catch((error: unknown) =>
       dependencies.closingLockHelper.rethrowWithDurableClosingAudit(error, closingAttempt),

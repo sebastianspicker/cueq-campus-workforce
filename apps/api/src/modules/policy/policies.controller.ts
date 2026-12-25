@@ -2,10 +2,16 @@
 import { Controller, Get, Inject, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Role } from '@cueq/database';
-import { PolicyBundleQuerySchema, PolicyHistoryQuerySchema } from '@cueq/contracts';
+import {
+  PolicyBundleQuerySchema,
+  PolicyHistoryQuerySchema,
+  PolicyBundleSchema,
+  PolicyHistorySchema,
+} from '@cueq/contracts';
 import { Roles } from '../../platform/auth/decorators/roles.decorator.js';
 import { ZodValidationPipe } from '../../platform/http/validation/zod-validation.pipe.js';
 import { PolicyQueryService } from './policy-query.service.js';
+import { ApiContract } from '../../platform/http/api-contract.decorator.js';
 
 /** Policy catalog read boundary for rules that govern workforce operations. */
 @ApiTags('policy')
@@ -17,6 +23,7 @@ export class PoliciesController {
     @Inject(PolicyQueryService) private readonly policyQueryService: PolicyQueryService,
   ) {}
 
+  @ApiContract({ query: PolicyBundleQuerySchema, response: PolicyBundleSchema })
   @Get()
   @ApiOperation({ summary: 'Resolve active policy bundle for a given date' })
   bundle(
@@ -26,6 +33,7 @@ export class PoliciesController {
     return this.policyQueryService.policyBundle(query);
   }
 
+  @ApiContract({ query: PolicyHistoryQuerySchema, response: PolicyHistorySchema })
   @Get('history')
   @ApiOperation({ summary: 'List policy catalog history entries' })
   history(

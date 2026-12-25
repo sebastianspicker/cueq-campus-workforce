@@ -27,12 +27,12 @@ const nextConfig: NextConfig = {
     return [{ source: '/(.*)', headers: securityHeaders }];
   },
 
-  // Proxy API requests to the NestJS backend in development
+  // Proxy /api to the NestJS backend. Next.js fixes the target at build time.
   async rewrites() {
     return [
       {
         source: '/api/:path*',
-        destination: 'http://localhost:3001/:path*',
+        destination: `${process.env.CUEQ_API_ORIGIN || 'http://localhost:3001'}/:path*`,
       },
     ];
   },

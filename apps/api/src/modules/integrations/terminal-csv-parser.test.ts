@@ -14,6 +14,7 @@ describe('Honeywell terminal CSV protocol', () => {
       rawRows: 2,
       validRows: 1,
       malformedRows: 1,
+      malformedRowDetails: [{ line: 3, field: 'personId' }],
       records: [{ personId: 'c123456789012345678901234', note: 'arrival' }],
     });
     expect(() =>
@@ -45,5 +46,33 @@ describe('Honeywell terminal CSV protocol', () => {
     const csv = ['personId,timeTypeCode,startTime', 'not-a-cuid,WORK,nonsense'].join('\n');
 
     expect(() => parseHoneywellCsv(csv)).toThrow(BadRequestException);
+  });
+
+  it('accepts staff numbers and reports a malformed row without its contents', () => {
+    const csv = [
+      'personExternalId,timeTypeCode,startTime,endTime',
+      'E17,WORK,2026-08-04T08:00:00.000Z,2026-08-04T10:00:00.000Z',
+      'E18,WORK,2026-08-04T08:00:00.000Z,secret-text',
+    ].join('\n');
+
+    const parsed = parseHoneywellCsv(csv);
+    expect(parsed.records).toEqual([expect.objectContaining({ personExternalId: 'E17' })]);
+    expect(parsed.malformedRowDetails).toEqual([
+      { line: 3, field: 'endTime', message: expect.any(String) },
+    ]);
+    expect(JSON.stringify(parsed.malformedRowDetails)).not.toMatch(/secret-text|E18/u);
+  });
+
+  it('rejects a file whose notes contain stray quotes', () => {
+    const row = (day: number, note: string) =>
+      `c123456789012345678901234,WORK,2026-08-0${day}T08:00:00.000Z,${note}`;
+    const csv = [
+      'personId,timeTypeCode,startTime,note',
+      row(3, '5" pipe'),
+      row(4, 'ok'),
+      row(5, '6" pipe'),
+    ].join('\n');
+
+    expect(() => parseHoneywellCsv(csv)).toThrow(/unexpected quote in line 2/iu);
   });
 });

@@ -2,7 +2,7 @@
 
 The [GitHub Pages demo](https://sebastianspicker.github.io/cueq-campus-workforce/) lets visitors
 try time recording, booking corrections, and approvals without an account. It
-uses the application's CSS and invented records. The HTML and JavaScript run
+uses the application's own stylesheets, fonts and markup with invented records. The HTML and JavaScript run
 entirely in the browser; the demo has no API or database connection.
 
 This demo is in German. The full Next.js application also has English
@@ -23,23 +23,22 @@ Python 3 serves the preview; stop it with `Ctrl-C`.
 
 ## What to try
 
-1. Open `Heute` and select `Gehen buchen` to record a clock-out. Select
-   `Buchung zurücksetzen` to restore the original entry.
-2. Open `Buchungen` and select `Korrigieren` or `Buchung ergänzen`. The journal
-   shows a correction request.
-3. Open `Genehmigungen`, select a request, and approve or reject it. The open
-   count decreases and the decision stays visible.
-4. Use `Gehe zu …` or `Ctrl/Cmd+K` to find a view. Change the color theme in the
-   top bar. On a small screen, open the menu to switch views or reset the demo.
+1. On `Woche`, select `Gehen buchen` to record a clock-out, and `Kommen buchen`
+   to clock in again. On a small screen, choose a day above the timetable.
+2. Open `Buchungen` and select `Korrigieren`. The request appears under
+   `Anträge`, `Meine Anträge`.
+3. Open `Anträge`, select a request, and approve or reject it. A rejection needs
+   a note. The number in the navigation decreases.
+4. Change between the light and the dark theme in the top line.
 
 The date and clock are fixed examples. Changes last until you reload or select
-`Demo zurücksetzen`. Only the color theme is saved in local storage. No real
-bookings, decisions, or notifications are sent.
+`Von vorn beginnen`. Nothing is stored, and no bookings, decisions, or
+notifications are sent.
 
 ## How it is built
 
 The build script writes `dist/pages-demo/` with the demo's HTML, JavaScript,
-CSS, application stylesheets, and icon. It does not export the Next.js app.
+CSS, application stylesheets, fonts, and icon. It does not export the Next.js app.
 
 The verification script checks required files, relative asset links, stylesheet
 imports, and the presence of interactive controls. It rejects raster images
@@ -55,7 +54,7 @@ dispatched for the default branch. It builds, checks, uploads and deploys
 deployment permissions.
 
 After deployment, open the hosted page and try the steps above. Check asset
-loading and direct links such as `#genehmigungen`, which must also work under
+loading and direct links such as `#antraege`, which must also work under
 the repository's `/cueq-campus-workforce/` URL.
 
 ## After a visual change

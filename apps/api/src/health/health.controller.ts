@@ -2,6 +2,7 @@
 import { Controller, Get, Inject } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Role } from '@cueq/database';
+import { API_VERSION } from '../platform/api-version.js';
 import { Public } from '../platform/auth/decorators/public.decorator.js';
 import { Roles } from '../platform/auth/decorators/roles.decorator.js';
 import { PrismaService } from '../persistence/prisma.service.js';
@@ -41,7 +42,7 @@ export class HealthController {
     return {
       status: 'ok',
       timestamp: new Date().toISOString(),
-      version: process.env.npm_package_version ?? '0.0.0',
+      version: API_VERSION,
     };
   }
 
@@ -56,13 +57,23 @@ export class HealthController {
 
     const [lastExportRun, lastHrImportRun, latestBackupVerification, terminalDevices] =
       await Promise.all([
-        this.prisma.exportRun.findFirst({ orderBy: { exportedAt: 'desc' } }),
-        this.prisma.hrImportRun.findFirst({ orderBy: { importedAt: 'desc' } }),
+        this.prisma.exportRun.findFirst({
+          orderBy: { exportedAt: 'desc' },
+          select: { exportedAt: true, checksum: true },
+        }),
+        this.prisma.hrImportRun.findFirst({
+          orderBy: { importedAt: 'desc' },
+          select: { importedAt: true, status: true },
+        }),
         this.prisma.auditEntry.findFirst({
           where: { action: 'BACKUP_RESTORE_VERIFIED' },
           orderBy: { timestamp: 'desc' },
+          select: { timestamp: true },
         }),
-        this.prisma.terminalDevice.findMany({ select: { lastSeenAt: true } }),
+        this.prisma.terminalDevice.findMany({
+          where: { isActive: true },
+          select: { lastSeenAt: true },
+        }),
       ]);
 
     const staleTerminals = terminalDevices.filter(
@@ -74,7 +85,7 @@ export class HealthController {
     return {
       status: degraded ? 'degraded' : 'ok',
       timestamp: generatedAt.toISOString(),
-      version: process.env.npm_package_version ?? '0.0.0',
+      version: API_VERSION,
       degraded,
       degradedReasons,
       operations: {

@@ -1,4 +1,9 @@
 export { PeopleModule } from './people.module.js';
+export {
+  EmploymentManagementService,
+  termData,
+  type TermInput,
+} from './employment-management.service.js';
 export { PersonHelper } from './person.helper.js';
 export { AssignmentHelper, type ResolvedEmployment } from './assignment.helper.js';
 export { CapabilityHelper } from './capability.helper.js';
@@ -19,3 +24,7 @@ export {
 } from './role-constants.js';
 
 export { assertPersonnelScope } from './personnel-scope.js';
+export { recordPersonnelReads } from './personnel-read-audit.js';
+export { bootstrapCapabilityGrants } from './capability-bootstrap.js';
+export { requiredHolidays } from './holiday-dates.js';
+export { personNames } from './person-names.js';

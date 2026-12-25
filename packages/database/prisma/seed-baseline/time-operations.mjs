@@ -159,7 +159,7 @@ export async function seedTimeOperations(prisma, IDs) {
         type: AbsenceType.ANNUAL_LEAVE,
         startDate: new Date('2026-04-10T00:00:00.000Z'),
         endDate: new Date('2026-04-12T00:00:00.000Z'),
-        days: 1.5,
+        days: 1,
         status: AbsenceStatus.APPROVED,
         note: 'Urlaub',
       },

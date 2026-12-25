@@ -60,29 +60,6 @@ export async function renewWebhookClaim(
   return nextLease;
 }
 
-export async function releaseWebhookClaimForConfigurationFault(
-  outbox: OutboxStore,
-  event: ClaimableOutboxEvent,
-  claimUntil: Date,
-  configurationError: string,
-): Promise<void> {
-  const released = await outbox.domainEventOutbox.updateMany({
-    where: {
-      id: event.id,
-      status: event.status,
-      attempts: event.attempts,
-      nextAttemptAt: claimUntil,
-    },
-    data: {
-      lastError: configurationError,
-      nextAttemptAt: new Date(Date.now() + WEBHOOK_CONFIGURATION_RETRY_DELAY_MS),
-    },
-  });
-  if (released.count !== 1) {
-    throw new ConflictException('Webhook dispatch claim expired before it was released.');
-  }
-}
-
 async function finalizeWebhookEvent(
   outbox: OutboxStore,
   event: ClaimableOutboxEvent,
@@ -115,6 +92,24 @@ export async function finalizeSkippedWebhookEvent(
     processedAt: now,
     lastError: null,
     nextAttemptAt: null,
+  });
+}
+
+/** Counts as an attempt; otherwise events that nobody can sign would fill every later batch. */
+export async function finalizeConfigurationFault(
+  outbox: OutboxStore,
+  event: ClaimableOutboxEvent,
+  claimUntil: Date,
+  configurationError: string,
+  maxAttempts: number,
+): Promise<void> {
+  const attempt = event.attempts + 1;
+  await finalizeWebhookEvent(outbox, event, claimUntil, {
+    status: OutboxStatus.FAILED,
+    attempts: attempt,
+    lastError: configurationError,
+    nextAttemptAt:
+      attempt >= maxAttempts ? null : new Date(Date.now() + WEBHOOK_CONFIGURATION_RETRY_DELAY_MS),
   });
 }
 

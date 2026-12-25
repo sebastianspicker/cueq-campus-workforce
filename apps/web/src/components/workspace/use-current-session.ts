@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { UserProfileSchema } from '@cueq/contracts';
+import { ApiRequestError } from '../../platform/http/api-client';
 import type { useApiContext } from '../../platform/http/api-context';
 import type { MeProfile, SessionPhase, SessionState, WorkspaceMessages } from './types';
 
@@ -38,7 +39,7 @@ interface CurrentProfileRequest {
   signal: AbortSignal;
   isCurrent: () => boolean;
   onReady: (profile: MeProfile) => void;
-  onFailure: () => void;
+  onFailure: (rejected: boolean) => void;
 }
 
 async function requestCurrentProfile({
@@ -56,7 +57,7 @@ async function requestCurrentProfile({
   } catch (cause) {
     const aborted = cause instanceof DOMException && cause.name === 'AbortError';
     if (isCurrent() && !aborted) {
-      onFailure();
+      onFailure(cause instanceof ApiRequestError && [401, 403].includes(cause.status));
     }
   }
 }
@@ -66,29 +67,22 @@ export function useCurrentSession(
   apiRequest: ReturnType<typeof useApiContext>['apiRequest'],
   key: string,
 ) {
-  const [profile, setProfile] = useState<MeProfile | null>(null);
-  const [profileConnectionKey, setProfileConnectionKey] = useState<string | null>(null);
+  // A profile is only valid for the exact API endpoint and credentials that produced it.
+  const [loaded, setLoaded] = useState<{ key: string; profile: MeProfile; at: number } | null>(
+    null,
+  );
   const [phase, setPhase] = useState<SessionPhase>('loading');
-  const [lastSuccessfulAt, setLastSuccessfulAt] = useState<number | null>(null);
   const [refreshNonce, setRefreshNonce] = useState(0);
   const refresh = useCallback(() => setRefreshNonce((value) => value + 1), []);
 
   useEffect(() => {
     const controller = new AbortController();
     let requestIsCurrent = true;
-
-    // A profile is only valid for the exact API endpoint and credentials that
-    // produced it. Clear it before a replacement request can expose prior
-    // privileged navigation or identity details.
-    setProfile(null);
-    setProfileConnectionKey(null);
-    setLastSuccessfulAt(null);
+    // Same credentials: keep the profile, so a short outage leaves open forms alone.
+    setLoaded((previous) => (previous?.key === key ? previous : null));
     if (failurePhase() === 'offline') {
       setPhase('offline');
-      return () => {
-        requestIsCurrent = false;
-        controller.abort();
-      };
+      return;
     }
 
     setPhase('loading');
@@ -96,16 +90,12 @@ export function useCurrentSession(
       apiRequest,
       signal: controller.signal,
       isCurrent: () => requestIsCurrent,
-      onReady: (nextProfile) => {
-        setProfile(nextProfile);
-        setProfileConnectionKey(key);
-        setLastSuccessfulAt(Date.now());
+      onReady: (profile) => {
+        setLoaded({ key, profile, at: Date.now() });
         setPhase('ready');
       },
-      onFailure: () => {
-        setProfile(null);
-        setProfileConnectionKey(null);
-        setLastSuccessfulAt(null);
+      onFailure: (rejected) => {
+        if (rejected) setLoaded(null);
         setPhase(failurePhase());
       },
     });
@@ -126,11 +116,11 @@ export function useCurrentSession(
     };
   }, [refresh]);
 
-  const identityIsCurrent = profileConnectionKey === key;
+  const current = loaded?.key === key ? loaded : null;
   return {
-    profile: identityIsCurrent ? profile : null,
+    profile: current?.profile ?? null,
     phase,
-    lastSuccessfulAt: identityIsCurrent ? lastSuccessfulAt : null,
+    lastSuccessfulAt: current?.at ?? null,
     refresh,
   };
 }

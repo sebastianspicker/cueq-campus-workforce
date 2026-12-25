@@ -12,7 +12,15 @@ import {
   databaseNumber,
 } from './reporting-analytics-aggregation.helper.js';
 
+import { addDays, berlinMidnight } from '../../application/time/berlin-day.js';
 import { reportingPrivacyThreshold } from '../../application/reporting/privacy-threshold.js';
+import { parseRequest } from '../../platform/http/validation/zod-validation.pipe.js';
+
+/** From the first midnight to the one after the last day, as the audit page counts days. */
+const berlinDays = ({ from, to }: { from: string; to: string }) => ({
+  from: berlinMidnight(from),
+  until: berlinMidnight(addDays(to, 1)),
+});
 
 /**
  * Provides the minimum-group threshold used by operational analytics and builds
@@ -57,43 +65,37 @@ export class ReportingComplianceHelper {
   async reportAuditSummary(user: AuthenticatedIdentity, query: unknown) {
     this.assertCanReadSensitiveReports(user);
     const actor = await this.personHelper.personForUser(user);
-    const parsed = AuditSummaryQuerySchema.parse(query ?? {});
-    const from = new Date(`${parsed.from}T00:00:00.000Z`);
-    const to = new Date(`${parsed.to}T23:59:59.999Z`);
+    const parsed = parseRequest(AuditSummaryQuerySchema, query);
+    const { from, until } = berlinDays(parsed);
 
-    const [summaryRows, actionGroups, entityTypeGroups] = await Promise.all([
-      this.prisma.$queryRaw<Array<{ entries: number | bigint; uniqueActors: number | bigint }>>`
-        SELECT COUNT(*)::integer AS "entries",
-               COUNT(DISTINCT "actorId")::integer AS "uniqueActors"
+    const [groups, [actors]] = await Promise.all([
+      this.prisma.$queryRaw<Array<{ action: string; entityType: string; count: number | bigint }>>`
+        SELECT "action", "entityType", COUNT(*)::integer AS "count"
         FROM "audit_entries"
-        WHERE "timestamp" >= ${from} AND "timestamp" <= ${to} AND ${nativeAuditVisibilitySql(actor.id)}
+        WHERE "timestamp" >= ${from} AND "timestamp" < ${until} AND ${nativeAuditVisibilitySql(actor.id)}
+        GROUP BY "action", "entityType"
+        ORDER BY "action" ASC, "entityType" ASC
       `,
-      this.prisma.$queryRaw<Array<{ action: string; count: number | bigint }>>`
-        SELECT "action", COUNT(*)::integer AS "count"
+      this.prisma.$queryRaw<Array<{ uniqueActors: number | bigint }>>`
+        SELECT COUNT(DISTINCT "actorId")::integer AS "uniqueActors"
         FROM "audit_entries"
-        WHERE "timestamp" >= ${from} AND "timestamp" <= ${to} AND ${nativeAuditVisibilitySql(actor.id)}
-        GROUP BY "action"
-        ORDER BY "action" ASC
-      `,
-      this.prisma.$queryRaw<Array<{ entityType: string; count: number | bigint }>>`
-        SELECT "entityType", COUNT(*)::integer AS "count"
-        FROM "audit_entries"
-        WHERE "timestamp" >= ${from} AND "timestamp" <= ${to} AND ${nativeAuditVisibilitySql(actor.id)}
-        GROUP BY "entityType"
-        ORDER BY "entityType" ASC
+        WHERE "timestamp" >= ${from} AND "timestamp" < ${until} AND ${nativeAuditVisibilitySql(actor.id)}
       `,
     ]);
 
-    const byAction = actionGroups.map((group) => ({
-      action: group.action,
-      count: databaseNumber(group.count),
-    }));
-    const byEntityType = entityTypeGroups.map((group) => ({
-      entityType: group.entityType,
-      count: databaseNumber(group.count),
-    }));
-    const actionCounts = new Map(byAction.map(({ action, count }) => [action, count]));
-    const summary = summaryRows[0];
+    const actionCounts = new Map<string, number>();
+    const entityTypeCounts = new Map<string, number>();
+    let entries = 0;
+    for (const { action, entityType, count: rawCount } of groups) {
+      const count = databaseNumber(rawCount);
+      entries += count;
+      actionCounts.set(action, (actionCounts.get(action) ?? 0) + count);
+      entityTypeCounts.set(entityType, (entityTypeCounts.get(entityType) ?? 0) + count);
+    }
+    const byAction = [...actionCounts].map(([action, count]) => ({ action, count }));
+    const byEntityType = [...entityTypeCounts]
+      .map(([entityType, count]) => ({ entityType, count }))
+      .sort((left, right) => left.entityType.localeCompare(right.entityType));
 
     const reportAccesses = actionCounts.get('REPORT_ACCESSED') ?? 0;
     const exportsTriggered = actionCounts.get('CLOSING_EXPORTED') ?? 0;
@@ -105,8 +107,8 @@ export class ReportingComplianceHelper {
       from: parsed.from,
       to: parsed.to,
       totals: {
-        entries: databaseNumber(summary?.entries),
-        uniqueActors: databaseNumber(summary?.uniqueActors),
+        entries,
+        uniqueActors: databaseNumber(actors?.uniqueActors),
         reportAccesses,
         exportsTriggered,
         lockBlocks,
@@ -119,18 +121,19 @@ export class ReportingComplianceHelper {
   async reportComplianceSummary(user: AuthenticatedIdentity, query: unknown) {
     this.assertCanReadSensitiveReports(user);
     const actor = await this.personHelper.personForUser(user);
-    const parsed = ComplianceSummaryQuerySchema.parse(query ?? {});
-    const from = new Date(`${parsed.from}T00:00:00.000Z`);
-    const to = new Date(`${parsed.to}T23:59:59.999Z`);
+    const parsed = parseRequest(ComplianceSummaryQuerySchema, query);
+    const { from, until } = berlinDays(parsed);
+    // The bounds of closing periods are stored in UTC.
+    const firstDay = new Date(`${parsed.from}T00:00:00.000Z`);
+    const lastDay = new Date(`${parsed.to}T23:59:59.999Z`);
 
-    const [auditRows, periodGroups, exportRows] = await Promise.all([
+    const [auditRows, periodGroups, exportRows, backupRows] = await Promise.all([
       this.prisma.$queryRaw<
         Array<{
           reportAccesses: number | bigint;
           suppressedReportAccesses: number | bigint;
           lockBlocks: number | bigint;
           postCloseCorrections: number | bigint;
-          lastBackupRestoreVerifiedAt: Date | null;
         }>
       >`
         SELECT
@@ -142,17 +145,14 @@ export class ReportingComplianceHelper {
           COUNT(*) FILTER (WHERE "action" = 'CLOSING_LOCK_BLOCKED')::integer AS "lockBlocks",
           COUNT(*) FILTER (
             WHERE "action" = 'POST_CLOSE_CORRECTION_APPLIED'
-          )::integer AS "postCloseCorrections",
-          MAX("timestamp") FILTER (
-            WHERE "action" = 'BACKUP_RESTORE_VERIFIED'
-          ) AS "lastBackupRestoreVerifiedAt"
+          )::integer AS "postCloseCorrections"
         FROM "audit_entries"
-        WHERE "timestamp" >= ${from} AND "timestamp" <= ${to} AND ${nativeAuditVisibilitySql(actor.id)}
+        WHERE "timestamp" >= ${from} AND "timestamp" < ${until} AND ${nativeAuditVisibilitySql(actor.id)}
       `,
       this.prisma.$queryRaw<Array<{ status: ClosingStatus; count: number | bigint }>>`
         SELECT "status"::text AS "status", COUNT(*)::integer AS "count"
         FROM "closing_periods"
-        WHERE "periodStart" <= ${to} AND "periodEnd" >= ${from}
+        WHERE "periodStart" <= ${lastDay} AND "periodEnd" >= ${firstDay}
         GROUP BY "status"
         ORDER BY "status" ASC
       `,
@@ -167,7 +167,14 @@ export class ReportingComplianceHelper {
                COUNT(DISTINCT "checksum")::integer AS "uniqueChecksums",
                MAX("exportedAt") AS "lastRunAt"
         FROM "export_runs"
-        WHERE "exportedAt" >= ${from} AND "exportedAt" <= ${to}
+        WHERE "exportedAt" >= ${from} AND "exportedAt" < ${until}
+      `,
+      // The last verification counts even if it happened before the reported period.
+      this.prisma.$queryRaw<Array<{ lastBackupRestoreVerifiedAt: Date | null }>>`
+        SELECT MAX("timestamp") AS "lastBackupRestoreVerifiedAt"
+        FROM "audit_entries"
+        WHERE "action" = 'BACKUP_RESTORE_VERIFIED' AND "timestamp" < ${until}
+          AND ${nativeAuditVisibilitySql(actor.id)}
       `,
     ]);
 
@@ -207,7 +214,8 @@ export class ReportingComplianceHelper {
         lastRunAt: exportRows[0]?.lastRunAt?.toISOString() ?? null,
       },
       operations: {
-        lastBackupRestoreVerifiedAt: audit?.lastBackupRestoreVerifiedAt?.toISOString() ?? null,
+        lastBackupRestoreVerifiedAt:
+          backupRows[0]?.lastBackupRestoreVerifiedAt?.toISOString() ?? null,
       },
     };
   }

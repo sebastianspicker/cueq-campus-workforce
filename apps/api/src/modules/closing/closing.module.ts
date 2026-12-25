@@ -10,6 +10,9 @@ import { ClosingCorrectionHelper } from './closing-correction.helper.js';
 import { ClosingCutoffService } from './closing-cutoff.service.js';
 import { ClosingDomainService } from './closing-domain.service.js';
 import { ClosingPeriodCreateService } from './closing-period-create.js';
+import { ClosingPersonRecordsService } from './closing-person-records.service.js';
+import { ClosingWorkflowEffectsService } from './closing-workflow-effects.service.js';
+import { CLOSING_WORKFLOW_EFFECTS_PORT } from '../../application/ports/workflow-side-effects.port.js';
 import { ClosingExportHelper } from './closing-export.helper.js';
 import { ClosingLifecycleHelper } from './closing-lifecycle.helper.js';
 import { ClosingController } from './closing.controller.js';
@@ -33,7 +36,10 @@ import { AttendanceModule } from '../attendance/public.js';
     ClosingExportHelper,
     ClosingLifecycleHelper,
     ClosingPeriodCreateService,
+    ClosingPersonRecordsService,
+    ClosingWorkflowEffectsService,
+    { provide: CLOSING_WORKFLOW_EFFECTS_PORT, useExisting: ClosingWorkflowEffectsService },
   ],
-  exports: [ClosingDomainService],
+  exports: [ClosingDomainService, CLOSING_WORKFLOW_EFFECTS_PORT],
 })
 export class ClosingModule {}

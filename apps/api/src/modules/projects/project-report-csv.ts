@@ -6,10 +6,11 @@ export type ProjectEffortSummary = {
   parentId: string | null;
   from: string;
   to: string;
-  suppression: { suppressed: boolean; minGroupSize: number; population: number };
+  suppression: { suppressed: boolean; minGroupSize: number; population: number | null };
   totals: null | {
     budgetHours: number | null;
     recordedHours: number;
+    totalRecordedHours: number | null;
     varianceHours: number | null;
   };
 };
@@ -34,6 +35,7 @@ export function projectSummaryCsv(summary: ProjectEffortSummary) {
     'population',
     'budgetHours',
     'recordedHours',
+    'totalRecordedHours',
     'varianceHours',
   ];
   const values = [
@@ -48,6 +50,7 @@ export function projectSummaryCsv(summary: ProjectEffortSummary) {
     summary.suppression.population,
     summary.totals?.budgetHours ?? null,
     summary.totals?.recordedHours ?? null,
+    summary.totals?.totalRecordedHours ?? null,
     summary.totals?.varianceHours ?? null,
   ];
   return `${headers.join(',')}\n${values.map(csvCell).join(',')}\n`;

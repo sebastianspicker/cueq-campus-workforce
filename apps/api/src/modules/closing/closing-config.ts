@@ -12,34 +12,68 @@ export function allowManualReviewStart(): boolean {
   return ['1', 'true', 'yes', 'on'].includes(raw);
 }
 
-/** Reads and clamps the configured next-month cutoff day. */
-export function closingCutoffDay(): number {
-  const parsed = Number(process.env.CLOSING_CUTOFF_DAY ?? '3');
-  if (!Number.isFinite(parsed)) {
-    return 3;
-  }
-
-  return Math.min(28, Math.max(1, Math.trunc(parsed)));
+/** An empty setting counts as unset; a value that is not usable stops the start instead of being bent. */
+function numberSetting(
+  name: string,
+  fallback: number,
+  valid: (value: number) => boolean,
+  expected: string,
+): number {
+  const raw = process.env[name]?.trim();
+  if (!raw) return fallback;
+  const value = Number(raw);
+  if (!valid(value)) throw new Error(`${name} must be ${expected}, but is "${raw}".`);
+  return value;
 }
 
-/** Reads and clamps the configured local cutoff hour. */
-export function closingCutoffHour(): number {
-  const parsed = Number(process.env.CLOSING_CUTOFF_HOUR ?? '12');
-  if (!Number.isFinite(parsed)) {
-    return 12;
-  }
+function wholeNumberIn(min: number, max: number) {
+  return (value: number) => Number.isInteger(value) && value >= min && value <= max;
+}
 
-  return Math.min(23, Math.max(0, Math.trunc(parsed)));
+/** Reads the configured next-month cutoff day. */
+export function closingCutoffDay(): number {
+  return numberSetting(
+    'CLOSING_CUTOFF_DAY',
+    3,
+    wholeNumberIn(1, 28),
+    'a whole number from 1 to 28',
+  );
+}
+
+/** Reads the configured local cutoff hour. */
+export function closingCutoffHour(): number {
+  return numberSetting(
+    'CLOSING_CUTOFF_HOUR',
+    12,
+    wholeNumberIn(0, 23),
+    'a whole number from 0 to 23',
+  );
 }
 
 /** Reads the booking-gap threshold and rejects implausibly small configuration values. */
 export function closingBookingGapMinutes(): number {
-  const parsed = Number(process.env.CLOSING_BOOKING_GAP_MINUTES ?? '240');
-  return Number.isFinite(parsed) && parsed >= 30 ? Math.trunc(parsed) : 240;
+  return numberSetting(
+    'CLOSING_BOOKING_GAP_MINUTES',
+    240,
+    wholeNumberIn(30, Number.MAX_SAFE_INTEGER),
+    'a whole number of at least 30',
+  );
 }
 
 /** Reads the absolute balance threshold used to flag closing anomalies. */
 export function closingBalanceAnomalyHours(): number {
-  const parsed = Number(process.env.CLOSING_BALANCE_ANOMALY_HOURS ?? '40');
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 40;
+  return numberSetting(
+    'CLOSING_BALANCE_ANOMALY_HOURS',
+    40,
+    (value) => Number.isFinite(value) && value > 0,
+    'a number above 0',
+  );
+}
+
+/** Reads every numeric setting once, so that a typing error stops the start. */
+export function assertClosingSettings(): void {
+  closingCutoffDay();
+  closingCutoffHour();
+  closingBookingGapMinutes();
+  closingBalanceAnomalyHours();
 }

@@ -4,15 +4,20 @@ import {
   ForbiddenException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
-  ServiceUnavailableException,
 } from '@nestjs/common';
 import { ClosingLockSource, ClosingStatus, Role } from '@cueq/database';
 import { ClosingPeriodMonthQuerySchema } from '@cueq/contracts';
 import { PrismaService } from '../../persistence/prisma.service.js';
 import type { AuthenticatedIdentity } from '../../platform/auth/auth.types.js';
 import { AuditHelper } from '../audit/public.js';
-import { CLOSING_READ_ROLES, HR_LIKE_ROLES, PersonHelper } from '../people/public.js';
+import {
+  CLOSING_READ_ROLES,
+  EXPORT_DOWNLOAD_ROLES,
+  HR_LIKE_ROLES,
+  PersonHelper,
+} from '../people/public.js';
 import { ClosingChecklistHelper } from './closing-checklist.helper.js';
 import { ClosingCorrectionHelper } from './closing-correction.helper.js';
 import { ClosingExportHelper } from './closing-export.helper.js';
@@ -20,29 +25,28 @@ import { ClosingLifecycleHelper } from './closing-lifecycle.helper.js';
 import { closingAutoCutoffEnabled } from './closing-config.js';
 import { scanOpenClosingPeriods } from './closing-cutoff-scan.js';
 import { cutoffAtForPeriod } from './closing-cutoff-time.js';
-import { mapClosingPeriodResponse } from './closing-mapping.js';
-import { parseMonthToRange } from './closing-period-range.js';
 import {
-  lockClosingPeriodWrites,
-  lockEmploymentPopulationWrites,
-} from '../../platform/transactions/transaction-lock.helper.js';
+  closingExportMetadataSelect,
+  closingPeriodViewInclude,
+  describeClosingPeriods,
+  describeExportRuns,
+} from './closing-period-view.js';
+import { parseMonthToRange } from './closing-period-range.js';
+import { lockClosingPeriodWrites } from '../../platform/transactions/transaction-lock.helper.js';
+import { parseRequest } from '../../platform/http/validation/zod-validation.pipe.js';
 import { TIME_ACCOUNTS_PORT, type TimeAccountsPort } from '../attendance/public.js';
+import { LONG_TRANSACTION_OPTIONS } from '../../platform/transactions/transaction-options.js';
 
-const closingExportMetadataSelect = {
-  id: true,
-  format: true,
-  recordCount: true,
-  checksum: true,
-  exportedAt: true,
-} as const;
+/** The job is nobody's decision, so no person is named for it. */
+const CUTOFF_ACTOR_ID = 'system:closing-cutoff';
 
-function isBusyClosingPeriod(error: unknown): boolean {
+type DuePeriod = { id: string; cutoff: Date };
+
+function isRetryableConflict(error: unknown): boolean {
   if (!(error instanceof ConflictException)) return false;
   const response = error.getResponse();
   return (
-    typeof response === 'object' &&
-    response !== null &&
-    Reflect.get(response, 'code') === 'CLOSING_PERIOD_WRITE_IN_PROGRESS'
+    typeof response === 'object' && response !== null && Reflect.get(response, 'retryable') === true
   );
 }
 
@@ -52,6 +56,8 @@ function isBusyClosingPeriod(error: unknown): boolean {
  */
 @Injectable()
 export class ClosingDomainService {
+  private readonly logger = new Logger(ClosingDomainService.name);
+
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(PersonHelper) private readonly personHelper: PersonHelper,
@@ -70,65 +76,51 @@ export class ClosingDomainService {
         evaluated: 0,
         transitioned: 0,
         busy: 0,
+        failed: 0,
       };
     }
 
-    let actorId: string | undefined;
     let transitioned = 0;
-    let busy = 0;
+    let failed = 0;
+    const busyPeriods: DuePeriod[] = [];
+    const transition = async (due: DuePeriod) => {
+      const outcome = await this.transitionDuePeriod(due, now);
+      if (outcome === 'transitioned') transitioned += 1;
+      if (outcome === 'failed') failed += 1;
+      return outcome;
+    };
     const evaluated = await scanOpenClosingPeriods(this.prisma, async (periods) => {
-      const duePeriods = periods
-        .map((period) => ({ period, cutoff: cutoffAtForPeriod(period) }))
-        .filter(({ cutoff }) => now >= cutoff);
-      if (duePeriods.length === 0) return;
-
-      if (!actorId) {
-        const resolvedActorId = await this.auditHelper.resolveSystemActorId();
-        if (!resolvedActorId) {
-          throw new ServiceUnavailableException({
-            code: 'CLOSING_SYSTEM_ACTOR_UNAVAILABLE',
-            message: 'Automatic closing cutoff requires an ADMIN or HR audit actor.',
-          });
-        }
-        actorId = resolvedActorId;
+      for (const period of periods) {
+        const due = { id: period.id, cutoff: cutoffAtForPeriod(period) };
+        if (now >= due.cutoff && (await transition(due)) === 'busy') busyPeriods.push(due);
       }
-      const outcome = await this.transitionDuePeriods(duePeriods, actorId, now);
-      transitioned += outcome.transitioned;
-      busy += outcome.busy;
     });
+
+    // Whoever held them is usually done by now; what is still busy waits for the next run.
+    let busy = 0;
+    for (const due of busyPeriods) {
+      if ((await transition(due)) === 'busy') busy += 1;
+    }
 
     return {
       enabled: true,
       evaluated,
       transitioned,
       busy,
+      failed,
     };
   }
 
-  private async transitionDuePeriods(
-    duePeriods: Array<{ period: { id: string }; cutoff: Date }>,
-    actorId: string,
+  /** One period per transaction; whatever happens to it must not stop the others. */
+  private async transitionDuePeriod(
+    { id, cutoff }: DuePeriod,
     now: Date,
-  ) {
-    let transitioned = 0;
-    let busy = 0;
-
-    for (const { period, cutoff } of duePeriods) {
-      const outcome = await this.transitionDuePeriod(period.id, cutoff, actorId, now);
-      transitioned += outcome.transitioned;
-      busy += outcome.busy;
-    }
-
-    return { transitioned, busy };
-  }
-
-  private async transitionDuePeriod(periodId: string, cutoff: Date, actorId: string, now: Date) {
+  ): Promise<'transitioned' | 'skipped' | 'busy' | 'failed'> {
     try {
       const didTransition = await this.prisma.$transaction(async (tx) => {
-        await lockClosingPeriodWrites(tx, periodId);
-        await lockEmploymentPopulationWrites(tx);
-        const current = await tx.closingPeriod.findUnique({ where: { id: periodId } });
-        if (!current || current.status !== ClosingStatus.OPEN) return false;
+        await lockClosingPeriodWrites(tx, id);
+        const current = await tx.closingPeriod.findUnique({ where: { id } });
+        if (!current || current.status !== ClosingStatus.OPEN || current.reopenedAt) return false;
 
         await tx.closingPeriod.update({
           where: { id: current.id },
@@ -140,7 +132,8 @@ export class ClosingDomainService {
         });
         await this.auditHelper.appendAudit(
           {
-            actorId,
+            actorId: CUTOFF_ACTOR_ID,
+            automatic: true,
             action: 'CLOSING_CUTOFF_APPLIED',
             entityType: 'ClosingPeriod',
             entityId: current.id,
@@ -157,10 +150,34 @@ export class ClosingDomainService {
         return true;
       });
 
-      return { transitioned: didTransition ? 1 : 0, busy: 0 };
+      if (!didTransition) return 'skipped';
+      await this.reportCutoffViolations(id);
+      return 'transitioned';
     } catch (error) {
-      if (isBusyClosingPeriod(error)) return { transitioned: 0, busy: 1 };
-      throw error;
+      if (isRetryableConflict(error)) return 'busy';
+      this.logger.error(`Cut-off of closing period ${id} failed: ${String(error)}`);
+      return 'failed';
+    }
+  }
+
+  /**
+   * Announces what stops the period that just entered review. It runs after the transition, without
+   * its locks, and a failure here must not undo the cut-off.
+   */
+  private async reportCutoffViolations(periodId: string): Promise<void> {
+    try {
+      await this.prisma.$transaction(
+        async (tx) => {
+          const period = await tx.closingPeriod.findUniqueOrThrow({ where: { id: periodId } });
+          const checklist = await this.checklistHelper.evaluate(tx, period);
+          await this.checklistHelper.reportViolations(period, checklist, tx);
+        },
+        { ...LONG_TRANSACTION_OPTIONS, isolationLevel: 'RepeatableRead' },
+      );
+    } catch (error) {
+      this.logger.warn(
+        `Checklist of closing period ${periodId} could not be reported: ${String(error)}`,
+      );
     }
   }
 
@@ -171,7 +188,7 @@ export class ClosingDomainService {
     organizationUnitId?: string,
   ) {
     const actor = await this.personHelper.personForUser(user);
-    const parsed = ClosingPeriodMonthQuerySchema.parse({
+    const parsed = parseRequest(ClosingPeriodMonthQuerySchema, {
       from: fromMonth,
       to: toMonth,
       organizationUnitId,
@@ -199,17 +216,47 @@ export class ClosingDomainService {
         ...(to ? { periodStart: { lte: to } } : {}),
         ...(from ? { periodEnd: { gte: from } } : {}),
       },
-      include: {
-        exportRuns: {
-          select: closingExportMetadataSelect,
-          orderBy: { exportedAt: 'desc' },
-          take: 1,
-        },
-      },
+      include: closingPeriodViewInclude,
       orderBy: { periodStart: 'desc' },
     });
 
-    return periods.map(mapClosingPeriodResponse);
+    return describeClosingPeriods(this.prisma, periods);
+  }
+
+  /** What payroll needs to fetch the files: exported months and their runs, nothing else. */
+  async listExports(user: AuthenticatedIdentity, query: unknown) {
+    if (!EXPORT_DOWNLOAD_ROLES.has(user.role)) {
+      throw new ForbiddenException('Only HR/Admin/Payroll can list payroll export files.');
+    }
+    const parsed = parseRequest(ClosingPeriodMonthQuerySchema, query);
+    const from = parsed.from ? parseMonthToRange(parsed.from).from : undefined;
+    const to = parsed.to ? parseMonthToRange(parsed.to).to : undefined;
+    const periods = await this.prisma.closingPeriod.findMany({
+      where: {
+        status: ClosingStatus.EXPORTED,
+        ...(parsed.organizationUnitId ? { organizationUnitId: parsed.organizationUnitId } : {}),
+        ...(to ? { periodStart: { lte: to } } : {}),
+        ...(from ? { periodEnd: { gte: from } } : {}),
+      },
+      select: {
+        id: true,
+        organizationUnitId: true,
+        organizationUnit: { select: { name: true } },
+        periodStart: true,
+        periodEnd: true,
+        closedAt: true,
+        exportRuns: { select: closingExportMetadataSelect },
+      },
+      orderBy: [{ periodStart: 'desc' }, { id: 'asc' }],
+    });
+    return periods.map((period) => ({
+      closingPeriodId: period.id,
+      organizationUnitId: period.organizationUnitId,
+      organizationUnitName: period.organizationUnit?.name ?? null,
+      periodStart: period.periodStart.toISOString(),
+      periodEnd: period.periodEnd.toISOString(),
+      exportRuns: describeExportRuns(period.exportRuns, period.closedAt),
+    }));
   }
 
   async getClosingPeriod(user: AuthenticatedIdentity, closingPeriodId: string) {
@@ -220,12 +267,7 @@ export class ClosingDomainService {
 
     const period = await this.prisma.closingPeriod.findUnique({
       where: { id: closingPeriodId },
-      include: {
-        exportRuns: {
-          select: closingExportMetadataSelect,
-          orderBy: { exportedAt: 'desc' },
-        },
-      },
+      include: closingPeriodViewInclude,
     });
     if (!period) {
       throw new NotFoundException('Closing period not found.');
@@ -235,19 +277,24 @@ export class ClosingDomainService {
       throw new ForbiddenException('Team leads can only access closing periods in their own unit.');
     }
 
-    return mapClosingPeriodResponse(period);
+    const [described] = await describeClosingPeriods(this.prisma, [period]);
+    return described;
   }
 
   async startClosingReview(user: AuthenticatedIdentity, closingPeriodId: string) {
     return this.lifecycleHelper.startClosingReview(user, closingPeriodId);
   }
 
-  async leadApproveClosing(user: AuthenticatedIdentity, closingPeriodId: string) {
-    return this.lifecycleHelper.leadApproveClosing(user, closingPeriodId);
+  async leadApproveClosing(
+    user: AuthenticatedIdentity,
+    closingPeriodId: string,
+    payload?: unknown,
+  ) {
+    return this.lifecycleHelper.leadApproveClosing(user, closingPeriodId, payload);
   }
 
-  async reopenClosing(user: AuthenticatedIdentity, closingPeriodId: string) {
-    return this.lifecycleHelper.reopenClosing(user, closingPeriodId);
+  async reopenClosing(user: AuthenticatedIdentity, closingPeriodId: string, payload?: unknown) {
+    return this.lifecycleHelper.reopenClosing(user, closingPeriodId, payload);
   }
 
   async approveClosing(user: AuthenticatedIdentity, closingPeriodId: string) {
@@ -256,6 +303,15 @@ export class ClosingDomainService {
 
   async closingChecklist(user: AuthenticatedIdentity, closingPeriodId: string) {
     return this.checklistHelper.closingChecklist(user, closingPeriodId);
+  }
+
+  async closingChecklistFindings(
+    user: AuthenticatedIdentity,
+    closingPeriodId: string,
+    code: string,
+    query: unknown,
+  ) {
+    return this.checklistHelper.closingChecklistFindings(user, closingPeriodId, code, query);
   }
 
   async exportClosing(user: AuthenticatedIdentity, closingPeriodId: string, payload?: unknown) {
@@ -284,6 +340,14 @@ export class ClosingDomainService {
     payload: unknown,
   ) {
     return this.correctionHelper.applyPostCloseBookingCorrection(user, closingPeriodId, payload);
+  }
+
+  async applyPostCloseAbsenceCorrection(
+    user: AuthenticatedIdentity,
+    closingPeriodId: string,
+    payload: unknown,
+  ) {
+    return this.correctionHelper.applyPostCloseAbsenceCorrection(user, closingPeriodId, payload);
   }
 
   async prepareTimeAccounts(user: AuthenticatedIdentity, closingPeriodId: string) {

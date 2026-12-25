@@ -12,6 +12,14 @@ function positiveInteger(value: string | undefined, fallback: number): number {
   return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : fallback;
 }
 
+/** Automatic delivery and deletion are off until an operator sets them. */
+export function webhookScheduleSettings(environment: NodeJS.ProcessEnv = process.env) {
+  return {
+    autoDispatchMs: positiveInteger(environment.WEBHOOK_AUTO_DISPATCH_SECONDS, 0) * 1_000,
+    retentionMs: positiveInteger(environment.WEBHOOK_EVENT_RETENTION_DAYS, 0) * 86_400_000,
+  };
+}
+
 /** Reads dispatch limits once per run so the returned values can be audited with its counters. */
 export function webhookDispatchSettings(
   environment: NodeJS.ProcessEnv = process.env,

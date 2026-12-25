@@ -1,121 +1,173 @@
 'use client';
 
-import { useTranslations } from 'next-intl';
+import { useState } from 'react';
+import { ProjectSchema, type Project } from '@cueq/contracts';
+import type { useTranslations } from 'next-intl';
+import { useLocale } from 'next-intl';
+import { ConfirmDialog } from '../../../components/ConfirmDialog';
+import { LoadingSpinner } from '../../../components/LoadingSpinner';
+import { SectionCard } from '../../../components/SectionCard';
+import { StatusBanner } from '../../../components/StatusBanner';
+import { useFocusOnOpen } from '../../../components/use-focus-on-open';
 import {
-  CreateProjectMembershipSchema,
-  ProjectArchiveSchema,
-  ProjectMembershipPageSchema,
-  ProjectMembershipSchema,
-  ProjectSchema,
-} from '@cueq/contracts';
-import { NativeForm } from '../../../shared/native-hr/native-form';
-import { NativeFacts, NativePanel } from '../../../shared/native-hr/native-panels';
-import {
-  useNativeCollection,
+  useNativeMutation,
   useNativeResource,
 } from '../../../shared/native-hr/use-native-resource';
+import { formatDay, formatNumber } from '../../../shared/time/format';
+import { changedFields, draftOf, ProjectFields } from './project-fields';
+import { ProjectMembers } from './project-members';
 import { ProjectReporting } from './project-report';
 
-const EmptyBodySchema = { parse: () => ({}) };
+type TranslationFn = ReturnType<typeof useTranslations>;
+
 export function ProjectDetail({
+  t,
   projectId,
+  manage,
   after,
 }: {
+  t: TranslationFn;
   projectId: string;
+  manage: boolean;
   after: () => Promise<unknown>;
 }) {
-  const t = useTranslations('pages.nativeHr');
-  const resource = useNativeResource(`/v1/projects/${projectId}`, ProjectSchema);
+  const { data, error, load } = useNativeResource(`/v1/projects/${projectId}`, ProjectSchema);
+  const reload = () => Promise.all([load(), after()]);
+  if (!data)
+    return (
+      <SectionCard>
+        {error ? <StatusBanner error={error} /> : <LoadingSpinner label={t('loading')} />}
+      </SectionCard>
+    );
   return (
-    <NativePanel title="projectDetail" phase={resource.phase} reload={resource.load}>
-      {resource.data ? (
-        <>
-          <h3>{resource.data.name}</h3>
-          <NativeFacts
-            values={{
-              projectId: resource.data.id,
-              parentId: resource.data.parentId,
-              organizationUnitId: resource.data.organizationUnitId,
-              managerId: resource.data.managerId,
-              costCentre: resource.data.costCentre,
-              fundingReference: resource.data.fundingReference,
-              budgetHours: resource.data.budgetHours,
-              archivedAt: resource.data.archivedAt,
-            }}
-          />
-          {!resource.data.archivedAt ? (
-            <details>
-              <summary>{t('archiveProject')}</summary>
-              <NativeForm
-                path={`/v1/projects/${projectId}/archive`}
-                fields={[]}
-                inputSchema={EmptyBodySchema}
-                responseSchema={ProjectArchiveSchema}
-                after={after}
-                submitLabel="archiveProject"
-              />
-            </details>
-          ) : null}
-          <ProjectMemberships projectId={projectId} archived={resource.data.archivedAt !== null} />
-          <ProjectReporting projectId={projectId} />
-        </>
-      ) : null}
-    </NativePanel>
+    <>
+      <ProjectFacts t={t} project={data} manage={manage} after={reload} />
+      <ProjectMembers t={t} projectId={projectId} manage={manage && !data.archivedAt} />
+      <ProjectReporting t={t} project={data} />
+    </>
   );
 }
-function ProjectMemberships({ projectId, archived }: { projectId: string; archived: boolean }) {
-  const t = useTranslations('pages.nativeHr');
-  const resource = useNativeCollection(
-    `/v1/projects/${projectId}/memberships`,
-    ProjectMembershipPageSchema,
-  );
+
+function ProjectFacts({
+  t,
+  project,
+  manage,
+  after,
+}: {
+  t: TranslationFn;
+  project: Project;
+  manage: boolean;
+  after: () => Promise<unknown>;
+}) {
+  const locale = useLocale();
+  const heading = useFocusOnOpen<HTMLHeadingElement>();
+  const mutation = useNativeMutation();
+  const [asking, setAsking] = useState(false);
+  const archived = Boolean(project.archivedAt);
+  const facts: Array<[string, string | null | undefined]> = [
+    ['unit', project.organizationUnitName],
+    ['manager', project.managerName],
+    ['parent', project.parentName],
+    ['costCentre', project.costCentre],
+    ['funding', project.fundingReference],
+    [
+      'budget',
+      project.budgetHours === null
+        ? null
+        : t('hours', { hours: formatNumber(project.budgetHours, locale) }),
+    ],
+    ['archivedOn', project.archivedAt ? formatDay(project.archivedAt, locale) : null],
+  ];
   return (
-    <NativePanel
-      title="memberships"
-      phase={resource.phase}
-      empty={!resource.data?.items.length}
-      reload={resource.load}
-      more={resource.data?.nextCursor ? resource.more : undefined}
-    >
-      {resource.data?.items.map((member) => (
-        <div key={member.id} className="cq-list-item">
-          <NativeFacts
-            values={{
-              personId: member.personId,
-              assignmentId: member.assignmentId,
-              effectiveFrom: member.effectiveFrom,
-              effectiveTo: member.effectiveTo,
-            }}
+    <SectionCard>
+      <h2 ref={heading} tabIndex={-1}>
+        {project.code} {project.name}
+      </h2>
+      <dl className="cq-kv-grid">
+        {facts
+          .filter(([, value]) => value)
+          .map(([key, value]) => (
+            <div key={key}>
+              <dt>{t(key)}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+      </dl>
+      {manage ? (
+        <>
+          {archived ? null : <EditProject t={t} project={project} after={after} />}
+          <button type="button" className="cq-btn-secondary" onClick={() => setAsking(true)}>
+            {t(archived ? 'reopen' : 'archive')}
+          </button>
+          <StatusBanner
+            error={mutation.error}
+            message={mutation.message ? t(archived ? 'archivedDone' : 'reopened') : null}
           />
-          {!archived && (!member.effectiveTo || Date.parse(member.effectiveTo) > Date.now()) ? (
-            <NativeForm
-              path={`/v1/projects/${projectId}/memberships/${member.id}/end`}
-              fields={[]}
-              inputSchema={EmptyBodySchema}
-              responseSchema={ProjectMembershipSchema}
-              after={resource.load}
-              submitLabel="endMembership"
-            />
+          {asking ? (
+            <ConfirmDialog
+              title={t(archived ? 'reopenTitle' : 'archiveTitle', { name: project.name })}
+              confirmLabel={t(archived ? 'reopen' : 'archive')}
+              onClose={() => setAsking(false)}
+              onConfirm={() =>
+                mutation.save(
+                  `/v1/projects/${project.id}/${archived ? 'unarchive' : 'archive'}`,
+                  {},
+                  // The two answers differ and are not used; the list is read again.
+                  { parse: (value: unknown) => value },
+                  after,
+                )
+              }
+            >
+              <p>{t(archived ? 'reopenEffect' : 'archiveEffect')}</p>
+            </ConfirmDialog>
           ) : null}
-        </div>
-      ))}
-      {!archived ? (
-        <details>
-          <summary>{t('addMembership')}</summary>
-          <NativeForm
-            path={`/v1/projects/${projectId}/memberships`}
-            fields={[
-              { key: 'personId' },
-              { key: 'assignmentId' },
-              { key: 'effectiveFrom', type: 'datetime-local' },
-              { key: 'effectiveTo', type: 'datetime-local', nullable: true },
-            ]}
-            inputSchema={CreateProjectMembershipSchema}
-            responseSchema={ProjectMembershipSchema}
-            after={resource.load}
-          />
-        </details>
+        </>
       ) : null}
-    </NativePanel>
+    </SectionCard>
+  );
+}
+
+function EditProject({
+  t,
+  project,
+  after,
+}: {
+  t: TranslationFn;
+  project: Project;
+  after: () => Promise<unknown>;
+}) {
+  const mutation = useNativeMutation();
+  const [draft, setDraft] = useState(() => draftOf(project));
+  // What the form was filled with, or saved last.
+  const [loaded, setLoaded] = useState(draft);
+  const changes = changedFields(loaded, draft);
+  return (
+    <details>
+      <summary>{t('edit')}</summary>
+      <form
+        className="cq-form-stack"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void mutation.send(
+            `/v1/projects/${project.id}`,
+            { method: 'PATCH', body: JSON.stringify(changes) },
+            ProjectSchema,
+            () => {
+              setLoaded(draft);
+              return after();
+            },
+          );
+        }}
+      >
+        <ProjectFields t={t} draft={draft} onChange={setDraft} refused={mutation.refused} />
+        <button
+          type="submit"
+          disabled={mutation.loading || !draft.managerId || !Object.keys(changes).length}
+        >
+          {t('save')}
+        </button>
+      </form>
+      <StatusBanner error={mutation.error} message={mutation.message ? t('saved') : null} />
+    </details>
   );
 }

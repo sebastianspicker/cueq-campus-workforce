@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import { SCHEDULING_WORKFLOW_EFFECTS_PORT } from '../../application/ports/workflow-side-effects.port.js';
 import { AuditModule } from '../audit/public.js';
 import { PeopleModule } from '../people/public.js';
+import { PolicyModule } from '../policy/public.js';
 import { TransactionsModule } from '../../platform/transactions/transactions.module.js';
 import { OncallDomainService } from './oncall-domain.service.js';
 import { OncallController } from './oncall.controller.js';
@@ -14,7 +15,7 @@ import { RostersController } from './rosters.controller.js';
 import { WorkflowSchedulingEffectsService } from './workflow-scheduling-effects.service.js';
 
 @Module({
-  imports: [AuditModule, PeopleModule, TransactionsModule],
+  imports: [AuditModule, PeopleModule, PolicyModule, TransactionsModule],
   controllers: [OncallController, RostersController],
   providers: [
     OncallDomainService,

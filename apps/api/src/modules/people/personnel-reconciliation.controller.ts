@@ -62,6 +62,18 @@ export class PersonnelReconciliationController {
     );
   }
 
+  @Get(':id/records')
+  @Authenticated()
+  async records(
+    @CurrentUser() user: AuthenticatedIdentity,
+    @Param('id', ParseCuidPipe) id: string,
+    @Query() query: unknown,
+  ) {
+    const actor = await this.people.personForUser(user);
+    await this.reconciliation.assertGlobal(actor.id);
+    return this.queries.sourceRecords(id, query);
+  }
+
   @Get(':id/outbound-changes')
   @Authenticated()
   async outbound(
@@ -71,6 +83,6 @@ export class PersonnelReconciliationController {
   ) {
     const actor = await this.people.personForUser(user);
     await this.reconciliation.assertGlobal(actor.id);
-    return this.queries.outbound(id, query);
+    return this.queries.outbound(actor.id, id, query);
   }
 }

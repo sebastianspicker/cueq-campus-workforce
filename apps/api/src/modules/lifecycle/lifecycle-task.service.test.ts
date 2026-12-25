@@ -71,4 +71,41 @@ describe('LifecycleTaskService transitions', () => {
     ).rejects.toBeInstanceOf(ConflictException);
     expect(tx.lifecycleTask.update).not.toHaveBeenCalled();
   });
+
+  it('keeps tasks of a cancelled checklist as they are', async () => {
+    const { service, tx } = setup('OPEN');
+    tx.$queryRaw.mockResolvedValue([{ id: ids.task, status: 'CANCELLED' }] as never);
+
+    await expect(
+      service.complete(ids.actor, ids.task, { status: 'DONE', reason: 'Finished' }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(tx.lifecycleInstance.update).not.toHaveBeenCalled();
+  });
+
+  it('lists tasks by due date and without cancelled checklists', async () => {
+    const row = (n: number) => ({
+      id: `task-${n}`,
+      personId: ids.actor,
+      responsiblePersonId: null,
+      responsibleGroupId: 'group',
+      dueDate: new Date(`2026-01-0${n}T00:00:00.000Z`),
+      completedAt: null,
+      createdAt: new Date('2025-12-01T00:00:00.000Z'),
+    });
+    const $queryRaw = vi.fn().mockResolvedValue([row(1), row(2)]);
+    const person = {
+      findMany: vi.fn().mockResolvedValue([{ id: ids.actor, firstName: 'Ada', lastName: 'Byron' }]),
+    };
+    const taskGroup = { findMany: vi.fn().mockResolvedValue([{ id: 'group', name: 'IT' }]) };
+    const prisma = { $queryRaw, person, taskGroup };
+    const service = new LifecycleTaskService(prisma as never, {} as never);
+    const { nextCursor, items } = await service.inbox(ids.actor, { limit: 1 });
+    expect(items[0]).toMatchObject({ personName: 'Ada Byron', responsibleName: 'IT' });
+    const [first] = $queryRaw.mock.calls[0] as [{ sql: string }];
+    expect(first.sql).toContain(`ORDER BY t."dueDate" ASC, t.id ASC`);
+    expect(first.sql).toContain(`i.status <> 'CANCELLED'`);
+    await service.inbox(ids.actor, { limit: 1, cursor: nextCursor });
+    const [second] = $queryRaw.mock.calls[1] as [{ values: unknown[] }];
+    expect(second.values).toEqual(expect.arrayContaining([row(1).dueDate, 'task-1']));
+  });
 });

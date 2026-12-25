@@ -2,12 +2,13 @@
 import { Body, Controller, Inject, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Role } from '@cueq/database';
-import { TimeRuleEvaluationRequestSchema } from '@cueq/contracts';
+import { TimeRuleEvaluationRequestSchema, TimeRuleEvaluationResponseSchema } from '@cueq/contracts';
 import type { AuthenticatedIdentity } from '../../platform/auth/auth.types.js';
 import { CurrentUser } from '../../platform/auth/decorators/current-user.decorator.js';
 import { Roles } from '../../platform/auth/decorators/roles.decorator.js';
 import { ZodValidationPipe } from '../../platform/http/validation/zod-validation.pipe.js';
 import { TimeEngineDomainService } from './time-engine-domain.service.js';
+import { ApiContract } from '../../platform/http/api-contract.decorator.js';
 
 /** Time-engine evaluation boundary for authorized, policy-derived working-time results. */
 @ApiTags('time-engine')
@@ -20,6 +21,10 @@ export class TimeEngineController {
     private readonly timeEngineDomainService: TimeEngineDomainService,
   ) {}
 
+  @ApiContract({
+    body: TimeRuleEvaluationRequestSchema,
+    response: TimeRuleEvaluationResponseSchema,
+  })
   @Post('evaluate')
   @ApiOperation({ summary: 'Evaluate time rules (break, rest, max-hours, surcharges)' })
   evaluate(

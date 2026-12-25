@@ -1,102 +1,117 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslations } from 'next-intl';
-import {
-  CreatePersonnelDocumentSchema,
-  PersonnelDocumentPageSchema,
-  PersonnelDocumentSchema,
-} from '@cueq/contracts';
+import { PersonnelDocumentPageSchema } from '@cueq/contracts';
 import { PageShell } from '../../../components/PageShell';
 import { SectionCard } from '../../../components/SectionCard';
-import { FormField } from '../../../components/FormField';
-import { NativeForm } from '../../../shared/native-hr/native-form';
-import { NativeFacts, NativePanel } from '../../../shared/native-hr/native-panels';
+import { NativePanel } from '../../../shared/native-hr/native-panels';
+import { PersonFilter } from '../../../shared/native-hr/person-filter';
+import { useDirectoryReach } from '../../../shared/native-hr/use-directory-reach';
+import { useMe } from '../../../shared/native-hr/use-me';
 import { useNativeCollection } from '../../../shared/native-hr/use-native-resource';
+import { DocumentCreate } from './document-create';
 import { DocumentDetail } from './document-detail';
+import { DocumentTable } from './document-table';
 
 export default function DocumentsPage() {
-  const t = useTranslations('pages.nativeHr');
-  const [personId, setPersonId] = useState('');
-  const [assignmentId, setAssignmentId] = useState('');
-  const [query, setQuery] = useState('');
+  const t = useTranslations('pages.documents');
+  const me = useMe();
+  const manage = me.can('documents.manage');
+  const reach = useDirectoryReach(me.id);
+  // Somebody with the right for others' documents may not see the directory, and types the ID then.
+  const others = manage || reach.others || (me.role !== 'EMPLOYEE' && me.can('documents.read'));
+  const [person, setPerson] = useState({ id: '', name: '' });
   const [selected, setSelected] = useState<string | null>(null);
-  const resource = useNativeCollection(`/v1/documents${query}`, PersonnelDocumentPageSchema);
+  const [changes, setChanges] = useState(0);
+  const resource = useNativeCollection(
+    `/v1/documents${person.id ? `?personId=${encodeURIComponent(person.id)}` : ''}`,
+    PersonnelDocumentPageSchema,
+  );
   return (
-    <PageShell title={t('documentsTitle')} description={t('documentsDescription')}>
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          const params = new URLSearchParams();
-          if (personId) params.set('personId', personId);
-          if (assignmentId) params.set('assignmentId', assignmentId);
-          setQuery(`?${params}`);
-          setSelected(null);
-        }}
-      >
-        <div className="cq-grid-2">
-          <FormField label={t('fields.personId')}>
-            <input value={personId} onChange={(event) => setPersonId(event.target.value)} />
-          </FormField>
-          <FormField label={t('fields.assignmentId')}>
-            <input value={assignmentId} onChange={(event) => setAssignmentId(event.target.value)} />
-          </FormField>
-        </div>
-        <button type="submit">{t('search')}</button>
-      </form>
+    <PageShell title={t('title')} description={t(manage ? 'descriptionManage' : 'description')}>
+      {others ? (
+        <PersonFilter
+          label={t('whose')}
+          ownHint={t('ownShown')}
+          person={person}
+          onChange={(next) => {
+            setPerson(next);
+            setSelected(null);
+          }}
+        />
+      ) : null}
       <NativePanel
         title="documents"
         phase={resource.phase}
-        empty={!resource.data?.items.length}
+        refreshing={resource.refreshing}
+        error={resource.error}
         reload={resource.load}
         more={resource.data?.nextCursor ? resource.more : undefined}
       >
-        <ul className="cq-list-stack">
-          {resource.data?.items.map((item) => (
-            <li key={item.id} className="cq-list-item">
-              <button
-                type="button"
-                className="cq-btn-ghost"
-                aria-pressed={selected === item.id}
-                onClick={() => setSelected(item.id)}
-              >
-                {item.title}
-              </button>
-              <NativeFacts
-                values={{
-                  personId: item.personId,
-                  assignmentId: item.assignmentId,
-                  expiresAt: item.expiresAt,
-                  retainUntil: item.retainUntil,
-                }}
-              />
-            </li>
-          ))}
-        </ul>
-      </NativePanel>
-      {resource.phase === 'ready' &&
-      selected &&
-      resource.data?.items.some((item) => item.id === selected) ? (
-        <DocumentDetail key={selected} documentId={selected} />
-      ) : null}
-      <SectionCard>
-        <details>
-          <summary>{t('createDocument')}</summary>
-          <NativeForm
-            path="/v1/documents"
-            inputSchema={CreatePersonnelDocumentSchema}
-            responseSchema={PersonnelDocumentSchema}
-            fields={[
-              { key: 'personId' },
-              { key: 'assignmentId' },
-              { key: 'title' },
-              { key: 'expiresAt', type: 'datetime-local', nullable: true },
-              { key: 'retainUntil', type: 'datetime-local', nullable: true },
-            ]}
-            after={resource.load}
+        {resource.data?.items.length ? (
+          <DocumentTable
+            documents={resource.data.items}
+            selected={selected}
+            onSelect={setSelected}
           />
-        </details>
-      </SectionCard>
+        ) : (
+          <p>{t(manage ? 'noneManage' : 'none')}</p>
+        )}
+      </NativePanel>
+      {selected ? (
+        <DocumentDetail
+          key={selected}
+          documentId={selected}
+          after={() => {
+            // A new retention day or a withdrawal changes what is due.
+            setChanges((count) => count + 1);
+            return resource.load();
+          }}
+        />
+      ) : null}
+      {manage ? (
+        <>
+          <RetentionDue changes={changes} selected={selected} onSelect={setSelected} />
+          <SectionCard>
+            <DocumentCreate after={resource.load} onCreated={setSelected} />
+          </SectionCard>
+        </>
+      ) : null}
     </PageShell>
+  );
+}
+
+function RetentionDue({
+  changes,
+  selected,
+  onSelect,
+}: {
+  /** How often a document was changed here since the page was opened. */
+  changes: number;
+  selected: string | null;
+  onSelect: (id: string) => void;
+}) {
+  const t = useTranslations('pages.documents');
+  const resource = useNativeCollection('/v1/documents/retention-due', PersonnelDocumentPageSchema);
+  const { load } = resource;
+  useEffect(() => {
+    if (changes) void load();
+  }, [changes, load]);
+  return (
+    <NativePanel
+      title="documentsRetention"
+      phase={resource.phase}
+      refreshing={resource.refreshing}
+      error={resource.error}
+      reload={resource.load}
+      more={resource.data?.nextCursor ? resource.more : undefined}
+    >
+      {resource.data?.items.length ? (
+        <DocumentTable documents={resource.data.items} selected={selected} onSelect={onSelect} />
+      ) : (
+        <p>{t('noneDue')}</p>
+      )}
+    </NativePanel>
   );
 }

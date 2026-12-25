@@ -18,6 +18,7 @@
           "type": "array",
           "items": { "$ref": "./_defs/common.schema.json#/$defs/date" }
         },
+        "shiftWork": { "type": "boolean" },
         "intervals": {
           "type": "array",
           "items": {
@@ -66,7 +67,7 @@
             "properties": {
               "category": {
                 "type": "string",
-                "enum": ["NIGHT", "WEEKEND", "HOLIDAY"]
+                "enum": ["NIGHT", "SATURDAY", "SUNDAY", "HOLIDAY", "DEC_24_31"]
               },
               "ratePercent": { "type": "number", "minimum": 0 },
               "minutes": { "type": "integer", "minimum": 0 }

@@ -3,6 +3,7 @@ import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import { Interval } from '@nestjs/schedule';
 import { DocumentObjectStorage } from '@cueq/database';
 import { PrismaService } from '../../persistence/prisma.service.js';
+import { documentFailureCode } from './document-failure.js';
 
 @Injectable()
 export class DocumentRecoveryService implements OnModuleInit {
@@ -39,7 +40,16 @@ export class DocumentRecoveryService implements OnModuleInit {
           take: 100,
           select: { id: true },
         });
-        for (const row of rows) await this.recoverOne(row.id, objects);
+        for (const row of rows) {
+          // One object that cannot be removed must not hold up all later uploads.
+          try {
+            await this.recoverOne(row.id, objects);
+          } catch (error) {
+            this.logger.warn(
+              `Document upload ${row.id} could not be recovered: ${documentFailureCode(error)}`,
+            );
+          }
+        }
         if (rows.length < 100) break;
         cursor = rows.at(-1)?.id;
       }

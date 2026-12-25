@@ -37,22 +37,17 @@ and adds the verified private-document object manifest.
 ## Reporting and imports
 
 Overtime, closing, audit, and compliance reports use parameterized aggregate
-queries. Absence reporting groups totals in PostgreSQL and orders each bucket by
-its earliest start date and type. Reference fixtures run the former reducer to
-check decimal and grouping parity. Distinct-person denominators, privacy
+queries. Absence reporting reads the approved absences of one unit and range and
+groups them by month in the API, because privacy is decided per month. Reports
+accept at most 366 days. Distinct-person denominators, privacy
 suppression, and audits of report access remain part of the report contract.
 
-The import batching fixture creates 1,001 people in one organization unit and
-work-time model. The API path issues 14 write statements; the older per-row path
-issued 2,004. The CLI path issues 13 rather than 2,003 because an omitted
-supervisor mapping remains unchanged. Both paths use one transaction and split
-person writes into batches of 500, 500, and 1.
-
-Those counts exclude preflight reads, advisory locks, and audit or import-run
-statements. Six of the counted statements create appointments and initial terms
-across the three batches. Six bounded reads reject implicit changes to effective
-terms or to people covered by a locked closing period. These are
-adapter-observed statement counts, not live database timings.
+The HR import runs in one transaction. New people, person updates, supervisor
+links, legacy appointments and audit entries are written in batches of at most
+500; a test with 1,001 new people checks the person batches. Rows that change
+nothing are neither locked nor written. Each changed appointment takes about a
+dozen statements of its own, because it follows the rules of the people module.
+These are adapter-observed statement counts, not live database timings.
 
 ## Build cache inputs
 

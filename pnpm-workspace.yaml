@@ -16,7 +16,7 @@ allowBuilds:
 
 overrides:
   '@nestjs/cli>typescript': 'npm:@typescript/typescript6@6.0.2'
-  effect: '3.21.4'
+  effect: '3.22.1'
   lodash: '4.18.1'
   multer: '2.5.0'
   path-to-regexp: '8.4.2'
@@ -37,12 +37,10 @@ overrides:
   'ajv-formats>ajv': '8.18.0'
   esbuild: '0.28.1'
   deepmerge-ts: '8.0.0'
-  form-data: '4.0.6'
   sharp: '0.35.5'
   undici: '7.30.1'
   vite: '7.3.7'
   'minimatch@3.1.5>brace-expansion': '1.1.21'
-  'minimatch@9.0.9>brace-expansion': '2.1.7'
   'minimatch@10.2.4>brace-expansion': '5.0.12'
   smol-toml: '1.9.0'
   baseline-browser-mapping: '2.11.0'

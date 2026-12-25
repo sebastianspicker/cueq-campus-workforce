@@ -7,7 +7,12 @@ import { CurrentUser } from '../../platform/auth/decorators/current-user.decorat
 import { Roles } from '../../platform/auth/decorators/roles.decorator.js';
 import type { AuthenticatedIdentity } from '../../platform/auth/auth.types.js';
 import { TimeThresholdPolicyHelper } from './time-threshold-policy.helper.js';
-import { TimeThresholdsUpsertSchema } from '@cueq/contracts';
+import {
+  TimeThresholdsUpsertSchema,
+  type TimeThresholdsUpsert,
+  TimeThresholdsResultSchema,
+} from '@cueq/contracts';
+import { ApiContract } from '../../platform/http/api-contract.decorator.js';
 
 /** Administration boundary for versioned working-time thresholds and their audit history. */
 @ApiBearerAuth()
@@ -20,28 +25,22 @@ export class TimeThresholdsController {
     private readonly timeThresholdHelper: TimeThresholdPolicyHelper,
   ) {}
 
+  @ApiContract({ response: TimeThresholdsResultSchema })
   @Get()
   @ApiOperation({ summary: 'Get active ArbZG time thresholds (HR/Admin)' })
   getThresholds(@CurrentUser() _user: AuthenticatedIdentity): Promise<unknown> {
-    return this.timeThresholdHelper.getActiveThresholds();
+    return this.timeThresholdHelper.getOverview();
   }
 
+  @ApiContract({ body: TimeThresholdsUpsertSchema, response: TimeThresholdsResultSchema })
   @Put()
   @ApiOperation({
-    summary: 'Upsert ArbZG time thresholds: creates a new policy version (HR/Admin)',
+    summary: 'Set the working-time limits from the first of a month (HR/Admin)',
   })
   upsertThresholds(
     @CurrentUser() user: AuthenticatedIdentity,
-    @Body(new ZodValidationPipe(TimeThresholdsUpsertSchema)) payload: unknown,
+    @Body(new ZodValidationPipe(TimeThresholdsUpsertSchema)) payload: TimeThresholdsUpsert,
   ): Promise<unknown> {
-    const { dailyMaxMinutes, minRestMinutes } = payload as {
-      dailyMaxMinutes: number;
-      minRestMinutes: number;
-    };
-    return this.timeThresholdHelper.upsertThresholds(
-      dailyMaxMinutes,
-      minRestMinutes,
-      user.personId ?? user.subject,
-    );
+    return this.timeThresholdHelper.upsertThresholds(payload, user.personId ?? user.subject);
   }
 }

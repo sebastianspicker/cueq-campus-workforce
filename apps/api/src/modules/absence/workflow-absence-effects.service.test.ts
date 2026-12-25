@@ -35,11 +35,14 @@ describe('WorkflowAbsenceEffectsService', () => {
         findUnique: vi.fn().mockResolvedValue({
           status: AbsenceStatus.REQUESTED,
           assignmentId: ids.assignment,
+          type: 'ANNUAL_LEAVE',
+          startDate: new Date('2026-03-02T00:00:00.000Z'),
+          endDate: new Date('2026-03-02T00:00:00.000Z'),
         }),
         updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       },
     };
-    const service = new WorkflowAbsenceEffectsService(audit as never);
+    const service = new WorkflowAbsenceEffectsService(audit as never, { append: vi.fn() });
 
     await service.applyWorkflowEffect(input(tx));
 
@@ -72,7 +75,7 @@ describe('WorkflowAbsenceEffectsService', () => {
         updateMany: vi.fn().mockResolvedValue({ count: 0 }),
       },
     };
-    const service = new WorkflowAbsenceEffectsService(audit as never);
+    const service = new WorkflowAbsenceEffectsService(audit as never, { append: vi.fn() });
 
     await service.applyWorkflowEffect(input(tx, 'REJECT'));
 

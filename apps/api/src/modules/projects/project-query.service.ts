@@ -6,6 +6,7 @@ import { PrismaService } from '../../persistence/prisma.service.js';
 import { cursorPage, cursorSqlWhere } from '../../persistence/queries/cursor-page.js';
 import { parseRequest } from '../../platform/http/validation/zod-validation.pipe.js';
 import { projectDto, type ProjectRecord } from './project-dto.js';
+import { withProjectNames } from './project-names.js';
 import { assertProjectScope, projectScope } from './project-scope.js';
 
 function archivedPredicate(archived: 'true' | 'false' | undefined) {
@@ -38,13 +39,15 @@ export class ProjectQueryService {
       ORDER BY p."createdAt" ASC, p.id ASC
       LIMIT ${input.limit + 1}
     `);
-    return cursorPage(rows, input.limit, 'createdAt', (row) => row.createdAt, projectDto);
+    const page = cursorPage(rows, input.limit, 'createdAt', (row) => row.createdAt, projectDto);
+    return { ...page, items: await withProjectNames(this.prisma, page.items) };
   }
 
   async detail(actorId: string, projectId: string) {
     await assertProjectScope(this.prisma, actorId, 'projects.read', projectId);
     const project = await this.prisma.project.findUnique({ where: { id: projectId } });
     if (!project) throw new NotFoundException('Project not found.');
-    return projectDto(project);
+    const [named] = await withProjectNames(this.prisma, [projectDto(project)]);
+    return named;
   }
 }

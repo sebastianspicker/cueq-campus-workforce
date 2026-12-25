@@ -1,26 +1,37 @@
 /** Runs one workflow decision entirely through explicitly supplied dependencies. */
-import {
-  BadRequestException,
-  ConflictException,
-  ForbiddenException,
-  NotFoundException,
-} from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import type { Prisma, WorkflowInstance } from '@cueq/database';
 import { transitionWorkflow, type WorkflowDecision } from '@cueq/domain';
 import type { WorkflowAction, WorkflowDecisionCommand } from '@cueq/contracts';
 import type { PrismaService } from '../../persistence/prisma.service.js';
 import type { AuditHelper } from '../audit/public.js';
+import {
+  requestDecided,
+  requestWaiting,
+  type InboxNotificationsPort,
+} from '../../application/ports/inbox-notifications.port.js';
 import type { WorkflowDelegationCrudHelper } from './workflow-delegation-crud.helper.js';
 import type { lockPersonWrites } from '../../platform/transactions/transaction-lock.helper.js';
 import type { WorkflowActor, WorkflowDecisionResult } from './workflow-contracts.js';
 import { appendTrail } from './workflow-persistence-normalization.js';
 import { getActiveWorkflowPolicy } from './workflow-assignment-policy.js';
-import { DEFAULT_POLICIES, isRoleAllowedForType } from './workflow-routing-policy.js';
+import { DEFAULT_POLICIES } from './workflow-routing-policy.js';
+import { loadStanding } from './workflow-standing.js';
 import { validatePostCloseSelfApproval } from './workflow-effect-validation.js';
-import { toIso } from './workflow-time.js';
-import { availableWorkflowActions, normalizeWorkflowAction } from './workflow-action-visibility.js';
+import { toIso, workflowDueAt } from './workflow-time.js';
+import {
+  affectedPersonIds,
+  assertActionAvailable,
+  normalizeWorkflowAction,
+} from './workflow-action-visibility.js';
 
 type WorkflowDecisionDatabase = PrismaService | Prisma.TransactionClient;
+type DecisionRouting = {
+  nextApproverId: string | null;
+  delegationTrail: string[];
+  /** Set only when the deadline moves. */
+  dueAt?: Date;
+};
 type SuccessfulTransition = Extract<ReturnType<typeof transitionWorkflow>, { ok: true }>;
 
 export interface WorkflowDecisionDependencies {
@@ -28,6 +39,7 @@ export interface WorkflowDecisionDependencies {
   auditHelper: Pick<AuditHelper, 'appendAudit'>;
   delegationCrud: Pick<WorkflowDelegationCrudHelper, 'validateInlineDelegation'>;
   lockPersonWrites: typeof lockPersonWrites;
+  notifications: InboxNotificationsPort;
 }
 
 export interface WorkflowDecisionTransitionInput {
@@ -51,29 +63,46 @@ export async function transitionWorkflowDecision(
     throw new NotFoundException('Workflow not found.');
   }
 
-  validateDecision(actor, workflow, action);
+  assertActionAvailable(workflow, actor, action, await loadStanding(db, workflow, actor));
+  if (action === 'APPROVE') {
+    validatePostCloseSelfApproval(actor.id, workflow);
+  }
   const transition = createDecisionTransition(actor, workflow, action, command.reason);
   const routing = await resolveDecisionRouting(dependencies, actor, workflow, action, command, tx);
   const updated = await persistDecision(db, workflow, action, command, transition, routing);
-  await appendDecisionAudit(dependencies, actor.id, action, workflow, updated, command.reason, db);
+  await appendDecisionAudit(
+    dependencies,
+    actor.id,
+    action,
+    workflow,
+    updated,
+    command.reason,
+    db,
+    routing.dueAt,
+  );
+  await dependencies.notifications.append(
+    db as Prisma.TransactionClient,
+    notificationsFor(actor.id, action, updated),
+  );
 
   return { action, previous: workflow, updated };
 }
 
-function validateDecision(
-  actor: WorkflowActor,
-  workflow: WorkflowInstance,
-  action: WorkflowAction,
-): void {
-  if (!availableWorkflowActions(workflow, actor).includes(action)) {
-    throw new ForbiddenException('Action is not allowed for this actor and workflow state.');
-  }
-  if (action !== 'CANCEL' && !isRoleAllowedForType(actor.role, workflow.type)) {
-    throw new ForbiddenException('Role cannot decide this workflow type.');
-  }
-  if (action === 'APPROVE') {
-    validatePostCloseSelfApproval(actor.id, workflow);
-  }
+/** Tells the next approver, or those concerned about an approval or rejection. */
+function notificationsFor(actorId: string, action: WorkflowAction, updated: WorkflowInstance) {
+  if (action === 'DELEGATE') return requestWaiting(updated);
+  if (action === 'CANCEL') return [];
+  const concerned = [updated.requesterId, ...affectedPersonIds(updated)];
+  // The colleague of a swap may not open the request, so their notice leads to their shifts.
+  const colleague = affectedPersonIds(updated).find(
+    (id) => id !== updated.requesterId && id !== updated.subjectPersonId,
+  );
+  return requestDecided(
+    updated.id,
+    action,
+    concerned.filter((id) => id !== actorId),
+    colleague,
+  );
 }
 
 function createDecisionTransition(
@@ -108,17 +137,17 @@ async function resolveDecisionRouting(
   action: WorkflowAction,
   command: WorkflowDecisionCommand,
   tx?: Prisma.TransactionClient,
-): Promise<{ nextApproverId: string | null; delegationTrail: string[] }> {
+): Promise<DecisionRouting> {
   if (action !== 'DELEGATE') {
-    return {
-      nextApproverId: workflow.approverId,
-      delegationTrail: appendTrail(workflow.delegationTrail, workflow.approverId),
-    };
+    // Who decides is the approver from then on, also after taking the request over.
+    const nextApproverId = action === 'CANCEL' ? workflow.approverId : actor.id;
+    const held = appendTrail(workflow.delegationTrail, workflow.approverId);
+    return { nextApproverId, delegationTrail: appendTrail(held, nextApproverId) };
   }
   if (!command.delegateToId) {
     throw new BadRequestException('delegateToId is required for DELEGATE.');
   }
-  await assertDelegationDepthAvailable(tx ?? dependencies.prisma, workflow);
+  const dueAt = await delegationDeadline(tx ?? dependencies.prisma, workflow);
   if (tx) {
     await dependencies.lockPersonWrites(tx, [command.delegateToId]);
   }
@@ -129,6 +158,7 @@ async function resolveDecisionRouting(
       actorRole: actor.role,
       actorOrganizationUnitId: actor.organizationUnitId,
       requesterId: workflow.requesterId,
+      affectedPersonIds: affectedPersonIds(workflow),
       workflowType: workflow.type,
     },
     tx,
@@ -136,21 +166,36 @@ async function resolveDecisionRouting(
   return {
     nextApproverId: command.delegateToId,
     delegationTrail: appendTrail(workflow.delegationTrail, command.delegateToId),
+    dueAt,
   };
 }
 
-/** Applies the same policy depth limit to manual delegation as to rule-based chains. */
-async function assertDelegationDepthAvailable(
+/**
+ * Limits hand-overs to the depth of the policy; escalations and take-overs do not count. The first
+ * deputy gets a whole deadline, so that the request is not taken from them at once.
+ */
+async function delegationDeadline(
   db: WorkflowDecisionDatabase,
   workflow: WorkflowInstance,
-): Promise<void> {
+): Promise<Date | undefined> {
   const policy = await getActiveWorkflowPolicy(db, workflow.type);
-  const maxDepth = policy?.maxDelegationDepth ?? DEFAULT_POLICIES[workflow.type].maxDelegationDepth;
-  if (appendTrail(workflow.delegationTrail).length >= maxDepth) {
+  const defaults = DEFAULT_POLICIES[workflow.type];
+  const maxDepth = policy?.maxDelegationDepth ?? defaults.maxDelegationDepth;
+  const earlier = await db.auditEntry.count({
+    where: {
+      entityType: 'WorkflowInstance',
+      entityId: workflow.id,
+      action: 'WORKFLOW_DELEGATED',
+    },
+  });
+  if (earlier >= maxDepth) {
     throw new BadRequestException(
       `Delegation depth limit of ${maxDepth} reached for workflow type ${workflow.type}.`,
     );
   }
+  if (earlier > 0) return undefined;
+  const hours = policy?.escalationDeadlineHours ?? defaults.escalationDeadlineHours;
+  return workflowDueAt(db, workflow, new Date(), hours);
 }
 
 async function persistDecision(
@@ -159,8 +204,9 @@ async function persistDecision(
   action: WorkflowAction,
   command: WorkflowDecisionCommand,
   transition: SuccessfulTransition,
-  routing: { nextApproverId: string | null; delegationTrail: string[] },
+  routing: DecisionRouting,
 ): Promise<WorkflowInstance> {
+  const isDecision = ['APPROVE', 'REJECT', 'CANCEL'].includes(action);
   const updatedCount = await db.workflowInstance.updateMany({
     where: {
       id: workflow.id,
@@ -172,10 +218,10 @@ async function persistDecision(
       status: transition.nextStatus,
       approverId: routing.nextApproverId,
       delegationTrail: routing.delegationTrail,
-      decisionReason: command.reason ?? workflow.decisionReason,
-      decidedAt: ['APPROVE', 'REJECT', 'CANCEL'].includes(action)
-        ? new Date(transition.decidedAt)
-        : workflow.decidedAt,
+      dueAt: routing.dueAt,
+      // Why a request was handed on may be private; it stays in the audit entry only.
+      decisionReason: isDecision ? (command.reason ?? null) : workflow.decisionReason,
+      decidedAt: isDecision ? new Date(transition.decidedAt) : workflow.decidedAt,
     },
   });
   if (updatedCount.count === 0) {
@@ -196,6 +242,7 @@ async function appendDecisionAudit(
   updated: WorkflowInstance,
   reason: string | undefined,
   db: WorkflowDecisionDatabase,
+  dueAt: Date | undefined,
 ): Promise<void> {
   const auditAction =
     action === 'DELEGATE'
@@ -209,8 +256,16 @@ async function appendDecisionAudit(
       action: auditAction,
       entityType: 'WorkflowInstance',
       entityId: workflow.id,
-      before: { status: workflow.status, approverId: workflow.approverId },
-      after: { status: updated.status, approverId: updated.approverId },
+      before: {
+        status: workflow.status,
+        approverId: workflow.approverId,
+        ...(dueAt && { dueAt: workflow.dueAt?.toISOString() ?? null }),
+      },
+      after: {
+        status: updated.status,
+        approverId: updated.approverId,
+        ...(dueAt && { dueAt: dueAt.toISOString() }),
+      },
       reason,
     },
     db,

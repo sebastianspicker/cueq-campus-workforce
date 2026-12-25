@@ -1,25 +1,32 @@
-import { CursorPagination } from '../../platform/http/cursor-pagination.decorator.js';
 /** Exposes authenticated absence request and approval endpoints. */
 import { Body, Controller, Get, Inject, Param, Post, Query } from '@nestjs/common';
 import {
   ApiBearerAuth,
-  ApiBody,
   ApiCreatedResponse,
   ApiOkResponse,
   ApiOperation,
   ApiTags,
 } from '@nestjs/swagger';
 import { Role } from '@cueq/database';
-import { CreateAbsenceSchema, ProratedTargetRequestSchema } from '@cueq/contracts';
-import { calculateProratedMonthlyTarget } from '@cueq/domain';
+import {
+  CreateAbsenceSchema,
+  RemoveAbsenceDaysSchema,
+  AbsencePageSchema,
+  AbsenceQuerySchema,
+  PersonAbsenceQuerySchema,
+  PlanningConflictsQuerySchema,
+  PlanningConflictsSchema,
+} from '@cueq/contracts';
 import type { AuthenticatedIdentity } from '../../platform/auth/auth.types.js';
 import { Authenticated } from '../../platform/auth/decorators/authenticated.decorator.js';
 import { CurrentUser } from '../../platform/auth/decorators/current-user.decorator.js';
-import { Roles } from '../../platform/auth/decorators/roles.decorator.js';
 import { ParseCuidPipe } from '../../platform/http/validation/parse-cuid.pipe.js';
 import { ZodValidationPipe } from '../../platform/http/validation/zod-validation.pipe.js';
 import { AbsenceDomainService } from './absence-domain.service.js';
-import { AbsenceDto, CreateAbsenceDto } from './absence.dto.js';
+import { AbsenceChangeService } from './absence-change.service.js';
+import { AbsenceDto } from './absence.dto.js';
+import { ApiContract } from '../../platform/http/api-contract.decorator.js';
+import { Roles } from '../../platform/auth/decorators/roles.decorator.js';
 
 /** HTTP boundary for absence requests; domain services enforce actor scope and approval rules. */
 @ApiTags('absences')
@@ -28,12 +35,13 @@ import { AbsenceDto, CreateAbsenceDto } from './absence.dto.js';
 export class AbsencesController {
   constructor(
     @Inject(AbsenceDomainService) private readonly absenceService: AbsenceDomainService,
+    @Inject(AbsenceChangeService) private readonly changeService: AbsenceChangeService,
   ) {}
 
+  @ApiContract({ body: CreateAbsenceSchema })
   @Post()
   @Authenticated()
   @ApiOperation({ summary: 'Create absence request' })
-  @ApiBody({ type: CreateAbsenceDto })
   @ApiCreatedResponse({ type: AbsenceDto })
   create(
     @CurrentUser() user: AuthenticatedIdentity,
@@ -42,17 +50,19 @@ export class AbsencesController {
     return this.absenceService.createAbsence(user, payload);
   }
 
-  @Post('prorated-target')
-  @Roles(Role.TEAM_LEAD, Role.SHIFT_PLANNER, Role.HR, Role.ADMIN)
-  @ApiOperation({ summary: 'Calculate prorated monthly target for part-time transitions' })
-  proratedTarget(@Body(new ZodValidationPipe(ProratedTargetRequestSchema)) payload: unknown) {
-    return calculateProratedMonthlyTarget(
-      payload as Parameters<typeof calculateProratedMonthlyTarget>[0],
-    );
+  @ApiContract({ query: PersonAbsenceQuerySchema, response: AbsencePageSchema })
+  @Get()
+  @Roles(Role.HR, Role.ADMIN)
+  @ApiOperation({ summary: "List another person's absences" })
+  listOfPerson(
+    @CurrentUser() user: AuthenticatedIdentity,
+    @Query() query: unknown,
+  ): Promise<unknown> {
+    return this.absenceService.listOfPerson(user, query);
   }
 
+  @ApiContract({ query: AbsenceQuerySchema, response: AbsencePageSchema })
   @Get('me')
-  @CursorPagination()
   @Authenticated()
   @ApiOperation({ summary: 'List authenticated user absences' })
   listMine(@CurrentUser() user: AuthenticatedIdentity, @Query() query: unknown): Promise<unknown> {
@@ -70,14 +80,39 @@ export class AbsencesController {
     return this.absenceService.getAbsenceById(user, absenceId);
   }
 
+  @ApiContract({ query: PlanningConflictsQuerySchema, response: PlanningConflictsSchema })
+  @Get(':id/planning-conflicts')
+  @Authenticated()
+  @ApiOperation({ summary: 'List shifts and on-call duty planned during an absence' })
+  planningConflicts(
+    @CurrentUser() user: AuthenticatedIdentity,
+    @Param('id', ParseCuidPipe) absenceId: string,
+    @Query() query: unknown,
+  ): Promise<unknown> {
+    return this.absenceService.planningConflicts(user, absenceId, query);
+  }
+
   @Post(':id/cancel')
   @Authenticated()
-  @ApiOperation({ summary: 'Cancel an existing absence request' })
+  @ApiOperation({ summary: 'Cancel an absence, or ask the approver to cancel it' })
   @ApiCreatedResponse({ type: AbsenceDto })
   cancel(
     @CurrentUser() user: AuthenticatedIdentity,
     @Param('id', ParseCuidPipe) absenceId: string,
   ): Promise<unknown> {
-    return this.absenceService.cancelAbsence(user, absenceId);
+    return this.changeService.cancel(user, absenceId);
+  }
+
+  @ApiContract({ body: RemoveAbsenceDaysSchema })
+  @Post(':id/remove-days')
+  @Authenticated()
+  @ApiOperation({ summary: 'End an absence early or take days out of it' })
+  @ApiCreatedResponse({ type: AbsenceDto })
+  removeDays(
+    @CurrentUser() user: AuthenticatedIdentity,
+    @Param('id', ParseCuidPipe) absenceId: string,
+    @Body(new ZodValidationPipe(RemoveAbsenceDaysSchema)) payload: unknown,
+  ) {
+    return this.changeService.removeDays(user, absenceId, payload);
   }
 }

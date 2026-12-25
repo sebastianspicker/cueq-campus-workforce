@@ -2,9 +2,13 @@
 import { ConflictException } from '@nestjs/common';
 import { type BookingSource, type Prisma } from '@cueq/database';
 import type { CreateBooking } from '@cueq/contracts';
+import { absenceAppliesTo, allowsWorkDuringAbsence } from '@cueq/domain';
+import { assertNotAfterTomorrow } from '../../application/time/booking-horizon.js';
 import { bookingOverlapWhere } from '../../persistence/queries/booking-overlap.js';
 import { lockPersonWrites } from '../../platform/transactions/transaction-lock.helper.js';
 import type { AssignmentHelper, ResolvedEmployment } from '../people/public.js';
+import { requireActiveTimeType } from './active-time-type.js';
+import { berlinDate } from './berlin-day.js';
 
 type AuditWriter = {
   appendAudit: (
@@ -14,6 +18,7 @@ type AuditWriter = {
       entityType: string;
       entityId: string;
       after?: Prisma.JsonValue;
+      reason?: string;
     },
     tx: Prisma.TransactionClient,
   ) => Promise<unknown>;
@@ -31,7 +36,57 @@ type EventOutboxWriter = {
   ) => Promise<unknown>;
 };
 
+const DAY_MS = 86_400_000;
+
 type BookingWithTimeType = Prisma.BookingGetPayload<{ include: { timeType: true } }>;
+
+/** The Berlin days a booking touches, as UTC midnights like the days of absences. */
+function bookedDays({ startTime, endTime }: { startTime: Date; endTime: Date | null }): number[] {
+  const first = Date.parse(berlinDate(startTime));
+  const last = endTime ? Date.parse(berlinDate(new Date(endTime.getTime() - 1))) : first;
+  return Array.from(
+    { length: Math.max(last - first, 0) / DAY_MS + 1 },
+    (_, i) => first + i * DAY_MS,
+  );
+}
+
+/**
+ * The same rule as for terminal punches: nobody books work while off. A correction may leave a
+ * booking on days it already touches, so a night shift into the first day of leave stays correctable.
+ */
+export async function assertNoAbsenceForbidsWork(
+  tx: Prisma.TransactionClient,
+  booking: { personId: string; assignmentId: string; startTime: Date; endTime: Date | null },
+  stored?: { startTime: Date; endTime: Date | null },
+): Promise<void> {
+  const { personId, assignmentId } = booking;
+  const known = new Set(stored && bookedDays(stored));
+  const days = bookedDays(booking).filter((day) => !known.has(day));
+  if (!days.length) return;
+  const absences = await tx.absence.findMany({
+    where: {
+      personId,
+      status: 'APPROVED',
+      OR: days.map((day) => ({
+        startDate: { lte: new Date(day) },
+        endDate: { gte: new Date(day) },
+      })),
+    },
+    select: { type: true, assignmentId: true },
+  });
+  if (
+    absences.some(
+      (absence) =>
+        absenceAppliesTo(absence, assignmentId) && !allowsWorkDuringAbsence(absence.type),
+    )
+  ) {
+    throw new ConflictException({
+      code: 'ABSENCE_CONFLICT',
+      message:
+        'Leave is approved for this day. Take the day out of the leave before recording work on it.',
+    });
+  }
+}
 
 export async function writeBookingCreation(
   tx: Prisma.TransactionClient,
@@ -46,6 +101,8 @@ export async function writeBookingCreation(
     assertClosingUnlocked: (tx: Prisma.TransactionClient) => Promise<void>;
     auditHelper: AuditWriter;
     eventOutboxHelper: EventOutboxWriter;
+    /** The approved request behind this booking. */
+    request?: { workflowId: string; reason?: string };
   },
 ): Promise<BookingWithTimeType> {
   const {
@@ -59,8 +116,10 @@ export async function writeBookingCreation(
     assertClosingUnlocked,
     auditHelper,
     eventOutboxHelper,
+    request,
   } = input;
 
+  assertNotAfterTomorrow(startTime, endTime);
   await assertClosingUnlocked(tx);
   await lockPersonWrites(tx, [parsed.personId]);
   const current = await assignmentHelper.assertUnchanged(
@@ -80,6 +139,14 @@ export async function writeBookingCreation(
   if (overlap) {
     throw new ConflictException('Booking overlaps with existing booking.');
   }
+
+  await assertNoAbsenceForbidsWork(tx, {
+    personId: parsed.personId,
+    assignmentId: current.assignment.id,
+    startTime,
+    endTime,
+  });
+  await requireActiveTimeType(tx, parsed.timeTypeId);
 
   if (parsed.shiftId) {
     const shiftAssignment = await tx.shiftAssignment.findUnique({
@@ -118,7 +185,9 @@ export async function writeBookingCreation(
         startTime: booking.startTime.toISOString(),
         endTime: booking.endTime?.toISOString() ?? null,
         source: booking.source,
+        workflowId: request?.workflowId,
       },
+      reason: request?.reason,
     },
     tx,
   );

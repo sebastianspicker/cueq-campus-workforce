@@ -1,13 +1,3 @@
-export interface LeaveQuotaInput {
-  year: number;
-  employmentFraction: number;
-  entryDate?: string;
-  exitDate?: string;
-  usedDays: number;
-  carryOverDays?: number;
-  asOfDate: string;
-}
-
 export interface LeaveQuotaResult {
   entitlementDays: number;
   carriedOverDays: number;
@@ -16,8 +6,11 @@ export interface LeaveQuotaResult {
 }
 
 export interface LeaveUsageEntry {
+  /** First day of the leave within the ledger year. */
   date: string;
   days: number;
+  /** How many of these days lie after the as-of date although the leave has started. */
+  daysAhead?: number;
 }
 
 export interface LeaveAdjustmentEntry {
@@ -38,8 +31,12 @@ export interface LeaveLedgerInput {
 
 export interface LeaveLedgerResult extends LeaveQuotaResult {
   usedDays: number;
+  /** Recorded days after the as-of date. */
+  plannedDays: number;
   carriedOverUsedDays: number;
   carriedOverRemainingDays: number;
+  /** Last day on which leave from the carry-over may start; what is left then expires. */
+  carryOverDeadline: string;
   adjustmentsDays: number;
   currentYearUsedDays: number;
 }

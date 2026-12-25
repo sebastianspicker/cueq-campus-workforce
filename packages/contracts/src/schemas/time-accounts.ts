@@ -44,10 +44,15 @@ export const SplitTimeAccountSchema = z
     segments: z.array(TimeAccountSegmentSchema).min(2).max(100),
   })
   .strict();
+export const DiscardTimeAccountSchema = z
+  .object({ reason: z.string().trim().min(10).max(1000) })
+  .strict();
 export const SplitTimeAccountResultSchema = z.array(TimeAccountSchema).min(2).max(100);
 export const PrepareTimeAccountsResultSchema = z.object({
   closingPeriodId: IdSchema,
   created: z.number().int().nonnegative(),
   existing: z.number().int().nonnegative(),
+  /** Prepared accounts removed because no appointment has them any more. */
+  discarded: z.number().int().nonnegative(),
 });
 export type TimeAccount = z.infer<typeof TimeAccountSchema>;

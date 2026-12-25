@@ -52,14 +52,6 @@ export function parseDateOrDateTime(input: unknown): Date {
 }
 
 /**
- * Parse a date-only string and return its UTC timestamp (milliseconds).
- * Useful for range comparisons in policy catalog lookups.
- */
-export function parseDateOnlyToTimestamp(input: string): number {
-  return parseDateOnly(input).getTime();
-}
-
-/**
  * Build a Set<string> from an optional array of date strings (YYYY-MM-DD).
  * Returns an empty set when the input is undefined or empty.
  */

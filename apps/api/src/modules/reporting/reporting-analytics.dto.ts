@@ -7,8 +7,8 @@ export class ReportSuppressionDto {
   @ApiProperty({ type: Number })
   minGroupSize!: number;
 
-  @ApiProperty({ type: Number })
-  population!: number;
+  @ApiProperty({ type: Number, nullable: true })
+  population!: number | null;
 }
 
 export class TeamAbsenceBucketDto {
@@ -43,8 +43,8 @@ export class TeamAbsenceReportDto {
   @ApiProperty({ type: ReportSuppressionDto })
   suppression!: ReportSuppressionDto;
 
-  @ApiProperty({ type: TeamAbsenceTotalsDto })
-  totals!: TeamAbsenceTotalsDto;
+  @ApiProperty({ type: TeamAbsenceTotalsDto, nullable: true })
+  totals!: TeamAbsenceTotalsDto | null;
 
   @ApiProperty({ type: TeamAbsenceBucketDto, isArray: true })
   buckets!: TeamAbsenceBucketDto[];

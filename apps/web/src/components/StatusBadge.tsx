@@ -1,56 +1,41 @@
-type BadgeVariant = 'ok' | 'error' | 'warn' | 'info' | 'muted' | 'neutral';
+import { useTranslations } from 'next-intl';
 
-const STATUS_MAP: Record<string, BadgeVariant> = {
-  APPROVED: 'ok',
-  PUBLISHED: 'ok',
-  CLOSED: 'muted',
-  EXPORTED: 'ok',
-  COMPLETED: 'ok',
-  COMPLIANT: 'ok',
+/** done = finished, due = someone has to act, error = stopped or failed, waiting = everything else. */
+type BadgeState = 'done' | 'due' | 'error' | 'waiting';
 
-  PENDING: 'warn',
-  SUBMITTED: 'warn',
-  ESCALATED: 'warn',
-  REVIEW: 'warn',
-  IN_REVIEW: 'warn',
-
+const STATES: Record<string, BadgeState> = {
+  APPROVED: 'done',
+  PUBLISHED: 'done',
+  CLOSED: 'done',
+  EXPORTED: 'done',
+  COMPLETED: 'done',
+  ACTIVE: 'done',
+  OK: 'done',
+  PASS: 'done',
+  ESCALATED: 'due',
+  OVERDUE: 'due',
+  WARNING: 'due',
   REJECTED: 'error',
-  CANCELLED: 'muted',
-  OVERDUE: 'error',
-
-  DRAFT: 'info',
-  OPEN: 'info',
-  REQUESTED: 'info',
-
-  true: 'ok',
-  false: 'error',
-  YES: 'ok',
-  NO: 'error',
-
+  FAILED: 'error',
   ERROR: 'error',
-  WARNING: 'warn',
-  INFO: 'info',
-  OK: 'ok',
-  PASS: 'ok',
   FAIL: 'error',
 };
 
-const variantClass: Record<BadgeVariant, string> = {
-  ok: 'cq-badge cq-badge-ok',
-  error: 'cq-badge cq-badge-error',
-  warn: 'cq-badge cq-badge-warn',
-  info: 'cq-badge cq-badge-info',
-  muted: 'cq-badge cq-badge-muted',
-  neutral: 'cq-badge cq-badge-neutral',
-};
-
-interface StatusBadgeProps {
+/** Shows a status in words; an unknown code is shown as it is rather than hidden. */
+export function StatusBadge({
+  status,
+  state,
+  label,
+}: {
   status: string;
-  variant?: BadgeVariant;
+  state?: BadgeState;
   label?: string;
-}
-
-export function StatusBadge({ status, variant, label }: StatusBadgeProps) {
-  const resolved = variant ?? STATUS_MAP[status.toUpperCase()] ?? 'neutral';
-  return <span className={variantClass[resolved]}>{label ?? status}</span>;
+}) {
+  const t = useTranslations('app.status');
+  const resolved = state ?? STATES[status] ?? 'waiting';
+  return (
+    <span className={`cq-badge cq-badge-${resolved}`}>
+      {label ?? (t.has(status) ? t(status) : status)}
+    </span>
+  );
 }

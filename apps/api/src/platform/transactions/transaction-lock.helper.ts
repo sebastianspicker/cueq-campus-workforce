@@ -1,9 +1,19 @@
 /** Provides transaction-scoped PostgreSQL advisory locks for concurrent mutations. */
 import { ConflictException } from '@nestjs/common';
-import type { Prisma } from '@cueq/database';
+import { Prisma } from '@cueq/database';
 
 /** PostgreSQL advisory-lock primitives. Callers must acquire shared scopes in their documented order. */
 type TransactionLockClient = Pick<Prisma.TransactionClient, '$queryRaw'>;
+
+const PERSON_WRITE_BUSY = {
+  code: 'PERSON_WRITE_IN_PROGRESS',
+  message: 'Another time or absence write for this person is in progress.',
+};
+
+/** PostgreSQL gave up waiting because of `lock_timeout`, or ended a deadlock. */
+const gaveUpWaiting = (error: unknown) =>
+  error instanceof Prisma.PrismaClientKnownRequestError &&
+  (error.meta?.code === '55P03' || error.meta?.code === '40P01');
 
 async function acquireTransactionLock(
   tx: TransactionLockClient,
@@ -29,14 +39,45 @@ export async function lockPersonWrites(
   tx: TransactionLockClient,
   personIds: Iterable<string>,
 ): Promise<void> {
-  const sortedPersonIds = [...new Set(personIds)].sort((left, right) => left.localeCompare(right));
+  const keys = [...new Set(personIds)]
+    .sort((left, right) => left.localeCompare(right))
+    .map((personId) => `cueq:person-write:${personId}`);
+  if (keys.length === 0) return;
 
-  for (const personId of sortedPersonIds) {
-    await acquireTransactionLock(tx, `cueq:person-write:${personId}`, {
-      code: 'PERSON_WRITE_IN_PROGRESS',
-      message: 'Another time or absence write for this person is in progress.',
-    });
+  // One statement for everyone: a terminal batch can name thousands of people.
+  const [lock] = await tx.$queryRaw<Array<{ acquired: boolean }>>`
+    SELECT bool_and(pg_try_advisory_xact_lock(hashtextextended(key, 0))) AS acquired
+    FROM unnest(${keys}::text[]) AS key
+  `;
+  if (!lock?.acquired) {
+    throw new ConflictException({ ...PERSON_WRITE_BUSY, retryable: true });
   }
+}
+
+/**
+ * For bulk work: waits a few seconds for each person instead of failing at the first busy one.
+ * Only one bulk writer may use it at a time, or two of them could wait for each other.
+ */
+export async function lockPersonWritesWaiting(
+  tx: TransactionLockClient & Pick<Prisma.TransactionClient, '$executeRaw'>,
+  personIds: Iterable<string>,
+): Promise<void> {
+  const keys = [...new Set(personIds)]
+    .sort((left, right) => left.localeCompare(right))
+    .map((personId) => `cueq:person-write:${personId}`);
+  if (keys.length === 0) return;
+
+  await tx.$executeRaw`SET LOCAL lock_timeout = '5s'`;
+  try {
+    await tx.$queryRaw`
+      SELECT count(pg_advisory_xact_lock(hashtextextended(key, 0))::text) AS locked
+      FROM unnest(${keys}::text[]) AS key
+    `;
+  } catch (error) {
+    if (!gaveUpWaiting(error)) throw error;
+    throw new ConflictException({ ...PERSON_WRITE_BUSY, retryable: true });
+  }
+  await tx.$executeRaw`SET LOCAL lock_timeout TO DEFAULT`;
 }
 
 /** Acquires the closing-period mutation barrier for the lifetime of the current transaction. */
@@ -81,17 +122,6 @@ export async function lockTerminalIngestion(
   await acquireTransactionLock(tx, `cueq:terminal-ingestion:${terminalId}:${ingestionChecksum}`, {
     code: 'TERMINAL_INGESTION_IN_PROGRESS',
     message: 'This terminal batch is already being imported.',
-  });
-}
-
-/** Serializes terminal metadata and heartbeat updates independently of a specific import batch. */
-export async function lockTerminalWrites(
-  tx: TransactionLockClient,
-  terminalId: string,
-): Promise<void> {
-  await acquireTransactionLock(tx, `cueq:terminal-write:${terminalId}`, {
-    code: 'TERMINAL_WRITE_IN_PROGRESS',
-    message: 'Another update for this terminal is in progress.',
   });
 }
 
@@ -173,6 +203,17 @@ export async function lockProjectWrites(
     code: 'PROJECT_WRITE_IN_PROGRESS',
     message: 'This project is already being updated.',
   });
+}
+
+/**
+ * Shared side of the project barrier, for time allocations: they run side by side and wait for a
+ * change of the project, which holds {@link lockProjectWrites}.
+ */
+export async function lockProjectWritesShared(
+  tx: TransactionLockClient,
+  projectId: string,
+): Promise<void> {
+  await tx.$queryRaw`SELECT pg_advisory_xact_lock_shared(hashtextextended(${`cueq:project-write:${projectId}`}, 0))::text AS locked`; // void result is not deserializable
 }
 
 /** Fences appointment membership while a closing population is checked and exported. */

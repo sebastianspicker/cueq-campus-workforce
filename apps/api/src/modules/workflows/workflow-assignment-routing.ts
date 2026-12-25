@@ -1,9 +1,15 @@
-/** Resolves base approvers and sequential delegation chains for workflow submissions. */
+/** Resolves base approvers and substitute chains for workflow submissions. */
 import { BadRequestException } from '@nestjs/common';
 import type { Prisma } from '@cueq/database';
 import { Role, WorkflowStatus, WorkflowType } from '@cueq/database';
-import { resolveDelegation, transitionWorkflow } from '@cueq/domain';
+import { transitionWorkflow } from '@cueq/domain';
+import { currentPeople } from '../../application/authorization/effective-unit.js';
+import {
+  isRoleAllowedForType,
+  supervisorDecides,
+} from '../../application/authorization/request-standing.js';
 import type { PrismaService } from '../../persistence/prisma.service.js';
+import { HR_LIKE_ROLES } from '../people/public.js';
 import {
   ensureWorkflowPolicyInTransaction,
   WORKFLOW_ROUTING_LOCK_SCOPE,
@@ -11,54 +17,38 @@ import {
 import { lockPolicyReadsShared } from '../../platform/transactions/transaction-lock.helper.js';
 import type { WorkflowAssignmentInput, WorkflowAssignmentResult } from './workflow-contracts.js';
 import { appendTrail } from './workflow-persistence-normalization.js';
-import { isRoleAllowedForType } from './workflow-routing-policy.js';
-import { addHours, toIso } from './workflow-time.js';
+import { toIso, workflowDueAt } from './workflow-time.js';
 
 type PersonStore = Pick<PrismaService, 'person'>;
 type DelegationStore = Pick<PrismaService, 'person' | 'workflowDelegationRule'>;
 
-// employmentEndDate is an inclusive date stored at UTC midnight, so the last day still counts all day.
-function startOfUtcToday() {
-  const now = new Date();
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+/** The requester and everyone the request is about. */
+function barredFrom(input: WorkflowAssignmentInput): string[] {
+  return [input.requesterId, ...(input.subjectPersonIds ?? [])];
 }
 
-/** Oldest active person with one of the roles; an undefined unit searches globally, never as fallback. */
+/** Oldest current person with one of the roles; an undefined unit searches globally, never as fallback. */
 export async function firstPersonByRoles(
   roles: Role[],
   organizationUnitId: string | undefined,
-  excludeId: string | undefined,
+  excludeIds: string[],
   db: PersonStore,
 ): Promise<string | null> {
-  const person = await db.person.findFirst({
-    where: {
-      role: { in: roles },
-      id: excludeId ? { not: excludeId } : undefined,
-      organizationUnitId,
-      OR: [{ employmentEndDate: null }, { employmentEndDate: { gte: startOfUtcToday() } }],
-    },
-    orderBy: { createdAt: 'asc' },
-    select: { id: true },
-  });
-
-  return person?.id ?? null;
+  const people = await currentPeople(db, { roles, organizationUnitId });
+  return people.find((person) => !excludeIds.includes(person.id))?.id ?? null;
 }
 
 async function isUsablePreferredApprover(
   input: WorkflowAssignmentInput,
   db: PersonStore,
 ): Promise<boolean> {
-  if (!input.preferredApproverId || input.preferredApproverId === input.requesterId) {
+  if (!input.preferredApproverId || barredFrom(input).includes(input.preferredApproverId)) {
     return false;
   }
-  const preferred = await db.person.findUnique({
-    where: { id: input.preferredApproverId },
-    select: { role: true, employmentEndDate: true },
-  });
+  const [preferred] = await currentPeople(db, { ids: [input.preferredApproverId] });
   return Boolean(
     preferred &&
-    isRoleAllowedForType(preferred.role, input.type) &&
-    (!preferred.employmentEndDate || preferred.employmentEndDate >= startOfUtcToday()),
+    (isRoleAllowedForType(preferred.role, input.type) || supervisorDecides(input.type)),
   );
 }
 
@@ -66,6 +56,13 @@ async function resolveBaseApprover(
   input: WorkflowAssignmentInput,
   db: PersonStore,
 ): Promise<string | null> {
+  const barred = barredFrom(input);
+  if (input.hrOnly) {
+    return (
+      (await firstPersonByRoles([Role.HR], undefined, barred, db)) ??
+      (await firstPersonByRoles([Role.ADMIN], undefined, barred, db))
+    );
+  }
   if (await isUsablePreferredApprover(input, db)) {
     return input.preferredApproverId ?? null;
   }
@@ -73,41 +70,41 @@ async function resolveBaseApprover(
   const unitId = input.requesterOrganizationUnitId;
   const hrRoles = [Role.HR, Role.ADMIN];
   if (input.type === WorkflowType.POST_CLOSE_CORRECTION) {
-    return firstPersonByRoles(hrRoles, undefined, input.requesterId, db);
+    return firstPersonByRoles(hrRoles, undefined, barred, db);
   }
 
   const leadRole = input.type === WorkflowType.SHIFT_SWAP ? Role.SHIFT_PLANNER : Role.TEAM_LEAD;
   return (
-    (await firstPersonByRoles([leadRole], unitId, input.requesterId, db)) ??
-    (await firstPersonByRoles(hrRoles, unitId, input.requesterId, db)) ??
-    (await firstPersonByRoles(hrRoles, undefined, input.requesterId, db))
+    (await firstPersonByRoles([leadRole], unitId, barred, db)) ??
+    (await firstPersonByRoles(hrRoles, unitId, barred, db)) ??
+    (await firstPersonByRoles(hrRoles, undefined, barred, db))
   );
 }
 
-async function delegationCandidates(
+/**
+ * The approver and whoever their substitute rules hand the request to, one after the other. It ends
+ * with somebody who has no usable substitute, before a circle, or at the depth limit.
+ */
+export async function followSubstitutes(
+  db: DelegationStore,
   input: {
-    primaryApproverId: string;
-    requesterId: string;
+    approverId: string;
+    barred: string[];
     workflowType: WorkflowType;
     organizationUnitId: string;
     at: Date;
     maxDepth: number;
+    /** A rule must not hand a decision of HR to a team lead. */
+    withinHr: boolean;
   },
-  db: DelegationStore,
-) {
-  const candidates: Array<{
-    approverId: string;
-    isAvailable: boolean;
-    activeFrom?: string;
-    activeTo?: string;
-  }> = [];
-  const visited = new Set<string>([input.primaryApproverId]);
-  let currentDelegator = input.primaryApproverId;
+): Promise<string[]> {
+  const chain = [input.approverId];
+  let delegatorId = input.approverId;
 
-  for (let depth = 0; depth < input.maxDepth; depth += 1) {
+  while (chain.length <= input.maxDepth) {
     const rules = await db.workflowDelegationRule.findMany({
       where: {
-        delegatorId: currentDelegator,
+        delegatorId,
         isActive: true,
         OR: [{ workflowType: null }, { workflowType: input.workflowType }],
         AND: [
@@ -124,44 +121,28 @@ async function delegationCandidates(
       },
       orderBy: [{ priority: 'desc' }, { createdAt: 'asc' }],
     });
+    if (rules.length === 0) break;
 
-    if (rules.length === 0) {
-      break;
-    }
+    const delegates = await currentPeople(db, { ids: rules.map((rule) => rule.delegateId) });
+    const usable = new Set(
+      delegates
+        .filter(
+          ({ id, role }) =>
+            !chain.includes(id) &&
+            !input.barred.includes(id) &&
+            isRoleAllowedForType(role, input.workflowType) &&
+            (!input.withinHr || HR_LIKE_ROLES.has(role)),
+        )
+        .map((delegate) => delegate.id),
+    );
+    const next = rules.find((rule) => usable.has(rule.delegateId));
+    if (!next) break;
 
-    const delegateIds = [...new Set(rules.map((rule) => rule.delegateId))];
-    const delegates = await db.person.findMany({
-      where: { id: { in: delegateIds } },
-      select: { id: true, role: true },
-    });
-    const delegateById = new Map(delegates.map((delegate) => [delegate.id, delegate]));
-
-    const selectedRule = rules.find((rule) => {
-      const delegate = delegateById.get(rule.delegateId);
-      return delegate && delegate.id !== input.requesterId
-        ? isRoleAllowedForType(delegate.role, input.workflowType)
-        : false;
-    });
-    if (!selectedRule) {
-      break;
-    }
-
-    candidates.push({
-      approverId: selectedRule.delegateId,
-      isAvailable: true,
-      activeFrom: toIso(selectedRule.activeFrom),
-      activeTo: selectedRule.activeTo ? toIso(selectedRule.activeTo) : undefined,
-    });
-
-    if (visited.has(selectedRule.delegateId)) {
-      break;
-    }
-
-    visited.add(selectedRule.delegateId);
-    currentDelegator = selectedRule.delegateId;
+    delegatorId = next.delegateId;
+    chain.push(delegatorId);
   }
 
-  return candidates;
+  return chain;
 }
 
 export async function buildWorkflowAssignmentInTransaction(
@@ -173,7 +154,12 @@ export async function buildWorkflowAssignmentInTransaction(
   const requestedAt = input.requestedAt ?? new Date();
   const approver = await resolveBaseApprover(input, tx);
   const submittedAt = new Date(requestedAt);
-  const dueAt = addHours(submittedAt, policy.escalationDeadlineHours);
+  const dueAt = await workflowDueAt(
+    tx,
+    { requesterId: input.requesterId },
+    submittedAt,
+    policy.escalationDeadlineHours,
+  );
 
   const toSubmitted = transitionWorkflow({
     workflowId: 'new',
@@ -207,34 +193,26 @@ export async function buildWorkflowAssignmentInTransaction(
     };
   }
 
-  const candidates = await delegationCandidates(
-    {
-      primaryApproverId: approver,
-      requesterId: input.requesterId,
-      workflowType: input.type,
-      organizationUnitId: input.requesterOrganizationUnitId,
-      at: requestedAt,
-      maxDepth: Math.max(1, policy.maxDelegationDepth),
-    },
-    tx,
-  );
-  const delegated = resolveDelegation({
-    requesterId: input.requesterId,
-    primaryApproverId: approver,
-    fallbackChain: candidates,
-    at: toIso(requestedAt),
+  const chain = await followSubstitutes(tx, {
+    approverId: approver,
+    barred: barredFrom(input),
+    workflowType: input.type,
+    organizationUnitId: input.requesterOrganizationUnitId,
+    at: requestedAt,
     maxDepth: policy.maxDelegationDepth,
+    withinHr: Boolean(input.hrOnly),
   });
+  const approverId = chain.at(-1) ?? approver;
 
   return {
     status: WorkflowStatus.PENDING,
-    approverId: delegated.approverId,
+    approverId,
     submittedAt,
     dueAt,
     escalationLevel: 0,
-    delegationTrail: appendTrail(null, delegated.approverId),
-    traversedApprovers: delegated.traversed,
-    escalated: delegated.escalated,
+    delegationTrail: appendTrail(null, approverId),
+    traversedApprovers: chain,
+    escalated: chain.length > 1,
     policy,
   };
 }

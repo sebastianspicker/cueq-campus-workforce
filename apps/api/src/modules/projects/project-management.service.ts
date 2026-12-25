@@ -10,6 +10,7 @@ import {
   CreateProjectMembershipSchema,
   CreateProjectSchema,
   CursorQuerySchema,
+  UpdateProjectSchema,
 } from '@cueq/contracts';
 import { PrismaService } from '../../persistence/prisma.service.js';
 import { cursorPage, cursorWhere } from '../../persistence/queries/cursor-page.js';
@@ -19,7 +20,12 @@ import {
   lockProjectWrites,
 } from '../../platform/transactions/transaction-lock.helper.js';
 import { AuditHelper } from '../audit/public.js';
-import { AssignmentHelper, CapabilityHelper, assertPersonnelScope } from '../people/public.js';
+import {
+  AssignmentHelper,
+  CapabilityHelper,
+  assertPersonnelScope,
+  personNames,
+} from '../people/public.js';
 import { membershipDto, projectDto } from './project-dto.js';
 import { assertProjectScope } from './project-scope.js';
 
@@ -87,6 +93,40 @@ export class ProjectManagementService {
     });
   }
 
+  async update(actorId: string, projectId: string, payload: unknown) {
+    const input = parseRequest(UpdateProjectSchema, payload);
+    return this.prisma.$transaction(async (tx) => {
+      await lockProjectWrites(tx, projectId);
+      await assertProjectScope(tx, actorId, 'projects.manage', projectId);
+      const project = await tx.project.findUnique({ where: { id: projectId } });
+      if (!project) throw new NotFoundException('Project not found.');
+      if (project.archivedAt) {
+        throw new ConflictException({
+          code: 'PROJECT_ARCHIVED',
+          message: 'This project is archived. Reopen it before you change it.',
+        });
+      }
+      if (input.managerId && input.managerId !== project.managerId) {
+        await assertPersonnelScope(tx, actorId, 'personnel.read', input.managerId);
+      }
+      const updated = await tx.project.update({ where: { id: projectId }, data: input });
+      const changed = (record: ReturnType<typeof projectDto>) =>
+        Object.fromEntries(Object.entries(record).filter(([key]) => Object.hasOwn(input, key)));
+      await this.audit.appendAudit(
+        {
+          actorId,
+          action: 'PROJECT_UPDATED',
+          entityType: 'Project',
+          entityId: projectId,
+          before: changed(projectDto(project)),
+          after: changed(projectDto(updated)),
+        },
+        tx,
+      );
+      return projectDto(updated);
+    });
+  }
+
   async archive(actorId: string, projectId: string) {
     return this.prisma.$transaction(async (tx) => {
       await lockProjectWrites(tx, projectId);
@@ -95,6 +135,16 @@ export class ProjectManagementService {
       if (!project) throw new NotFoundException('Project not found.');
       if (project.archivedAt) {
         return { id: project.id, archivedAt: project.archivedAt.toISOString() };
+      }
+      const openSubproject = await tx.project.findFirst({
+        where: { parentId: projectId, archivedAt: null },
+        select: { id: true },
+      });
+      if (openSubproject) {
+        throw new ConflictException({
+          code: 'PROJECT_HAS_OPEN_SUBPROJECTS',
+          message: 'This project still has open subprojects. Archive them first.',
+        });
       }
       const archivedAt = new Date();
       await tx.project.update({ where: { id: projectId }, data: { archivedAt } });
@@ -109,6 +159,43 @@ export class ProjectManagementService {
         tx,
       );
       return { id: projectId, archivedAt: archivedAt.toISOString() };
+    });
+  }
+
+  async unarchive(actorId: string, projectId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      await lockProjectWrites(tx, projectId);
+      await assertProjectScope(tx, actorId, 'projects.manage', projectId);
+      const project = await tx.project.findUnique({ where: { id: projectId } });
+      if (!project) throw new NotFoundException('Project not found.');
+      if (!project.archivedAt) return projectDto(project);
+      if (project.parentId) {
+        // The parent's lock keeps it from being archived at the same moment.
+        await lockProjectWrites(tx, project.parentId);
+        const parent = await tx.project.findUnique({ where: { id: project.parentId } });
+        if (parent?.archivedAt) {
+          throw new ConflictException({
+            code: 'PARENT_PROJECT_ARCHIVED',
+            message: 'The parent project is archived. Reopen the parent project first.',
+          });
+        }
+      }
+      const reopened = await tx.project.update({
+        where: { id: projectId },
+        data: { archivedAt: null },
+      });
+      await this.audit.appendAudit(
+        {
+          actorId,
+          action: 'PROJECT_UNARCHIVED',
+          entityType: 'Project',
+          entityId: projectId,
+          before: { archivedAt: project.archivedAt.toISOString() },
+          after: { archivedAt: null },
+        },
+        tx,
+      );
+      return projectDto(reopened);
     });
   }
 
@@ -185,8 +272,23 @@ export class ProjectManagementService {
       where: { projectId, ...cursorWhere('createdAt', input.cursor) },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       take: input.limit + 1,
+      include: { assignment: { select: { label: true } } },
     });
-    return cursorPage(rows, input.limit, 'createdAt', (row) => row.createdAt, membershipDto);
+    const names = await personNames(
+      this.prisma,
+      rows.map((row) => row.personId),
+    );
+    return cursorPage(
+      rows,
+      input.limit,
+      'createdAt',
+      (row) => row.createdAt,
+      (row) => ({
+        ...membershipDto(row),
+        personName: names.get(row.personId),
+        assignmentLabel: row.assignment.label,
+      }),
+    );
   }
 
   async endMembership(actorId: string, projectId: string, membershipId: string) {

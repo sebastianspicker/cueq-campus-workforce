@@ -1,3 +1,4 @@
+import { ForbiddenException } from '@nestjs/common';
 import type { WorkflowType } from '@cueq/database';
 import {
   CreateWorkflowDelegationRuleSchema,
@@ -6,8 +7,26 @@ import {
   WorkflowTypeSchema,
 } from '@cueq/contracts';
 import type { AuthenticatedIdentity } from '../../platform/auth/auth.types.js';
+import { parseRequest } from '../../platform/http/validation/zod-validation.pipe.js';
 import { assertHrLikeRole } from '../people/public.js';
+import { delegationOwner } from './workflow-action-visibility.js';
 import type { WorkflowDomainCollaborators } from './workflow-domain-queries.js';
+
+/** A rule someone keeps for themselves stays theirs and within their unit. */
+function assertOwnRule(
+  ownerId: string,
+  organizationUnitId: string,
+  rule: { delegatorId?: string; organizationUnitId?: string | null },
+) {
+  if (
+    (rule.delegatorId && rule.delegatorId !== ownerId) ||
+    (rule.organizationUnitId && rule.organizationUnitId !== organizationUnitId)
+  ) {
+    throw new ForbiddenException(
+      'You can only name substitutes for your own requests in your own unit. Ask HR for anything else.',
+    );
+  }
+}
 
 export async function upsertWorkflowPolicySubmission(
   collaborators: WorkflowDomainCollaborators,
@@ -18,8 +37,8 @@ export async function upsertWorkflowPolicySubmission(
   const { personHelper, workflowRuntimeService: runtime } = collaborators;
   assertHrLikeRole(user);
   const actor = await personHelper.personForUser(user);
-  const parsedType = WorkflowTypeSchema.parse(type);
-  const parsedPayload = WorkflowPolicyUpsertSchema.parse(payload);
+  const parsedType = parseRequest(WorkflowTypeSchema, type);
+  const parsedPayload = parseRequest(WorkflowPolicyUpsertSchema, payload);
   return runtime.upsertPolicy(parsedType as WorkflowType, parsedPayload, actor.id);
 }
 
@@ -29,9 +48,10 @@ export async function createWorkflowDelegationSubmission(
   payload: unknown,
 ): Promise<unknown> {
   const { personHelper, workflowRuntimeService: runtime } = collaborators;
-  assertHrLikeRole(user);
   const actor = await personHelper.personForUser(user);
-  const parsed = CreateWorkflowDelegationRuleSchema.parse(payload);
+  const parsed = parseRequest(CreateWorkflowDelegationRuleSchema, payload);
+  const ownerId = delegationOwner(user, actor.id);
+  if (ownerId) assertOwnRule(ownerId, actor.organizationUnitId, parsed);
   return runtime.createDelegation(actor.id, {
     delegatorId: parsed.delegatorId,
     delegateId: parsed.delegateId,
@@ -51,10 +71,11 @@ export async function updateWorkflowDelegationSubmission(
   payload: unknown,
 ): Promise<unknown> {
   const { personHelper, workflowRuntimeService: runtime } = collaborators;
-  assertHrLikeRole(user);
   const actor = await personHelper.personForUser(user);
-  const parsed = UpdateWorkflowDelegationRuleSchema.parse(payload);
-  return runtime.updateDelegation(actor.id, id, {
+  const parsed = parseRequest(UpdateWorkflowDelegationRuleSchema, payload);
+  const ownerId = delegationOwner(user, actor.id);
+  if (ownerId) assertOwnRule(ownerId, actor.organizationUnitId, parsed);
+  const changes = {
     delegateId: parsed.delegateId,
     workflowType: parsed.workflowType as WorkflowType | null | undefined,
     organizationUnitId: parsed.organizationUnitId,
@@ -62,7 +83,8 @@ export async function updateWorkflowDelegationSubmission(
     activeTo: parsed.activeTo,
     isActive: parsed.isActive,
     priority: parsed.priority,
-  });
+  };
+  return runtime.updateDelegation(actor.id, id, changes, ownerId);
 }
 
 export async function deleteWorkflowDelegationSubmission(
@@ -71,8 +93,7 @@ export async function deleteWorkflowDelegationSubmission(
   id: string,
 ): Promise<unknown> {
   const { personHelper, workflowRuntimeService: runtime } = collaborators;
-  assertHrLikeRole(user);
   const actor = await personHelper.personForUser(user);
-  await runtime.deleteDelegation(actor.id, id);
+  await runtime.deleteDelegation(actor.id, id, delegationOwner(user, actor.id));
   return { deleted: true, id };
 }

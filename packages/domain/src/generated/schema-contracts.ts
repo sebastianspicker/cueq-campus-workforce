@@ -23,6 +23,13 @@ export type CoreClosingContract = {
     rosterMismatches: number;
     balanceAnomalies: number;
     missingTimeAccounts?: number;
+    workingTimeWarnings?: number;
+    uncoveredDays?: number;
+    unitsWithoutLead?: number;
+    earlierOpenBookings?: number;
+    accountsOutsidePlan?: number;
+    leaveDaysWorked?: number;
+    openOvertimeRequests?: number;
   };
   checklistOutput: {
     items: Record<string, unknown>[];
@@ -33,70 +40,23 @@ export type CoreClosingContract = {
     violations: Record<string, unknown>[];
   };
 };
-export type CoreFlextimeCalculationContract = {
-  input: {
-    week: string;
-    targetHours: number;
-    bookings: {
-      day: string;
-      workedHours: number;
-      breakMinutes?: number;
-    }[];
-  };
-  output: {
-    actualHours: number;
-    deltaHours: number;
-    violations: Record<string, unknown>[];
-  };
-};
 export type CoreOnCallRestContract = {
   input: {
-    rotationStart: string;
-    rotationEnd: string;
+    work: {
+      start: string;
+      end: string;
+    }[];
     deployments: {
       start: string;
       end: string;
     }[];
     nextShiftStart: string;
+    nextShiftEnd?: string;
   };
   output: {
     restHoursAfterDeployment: number;
     minimumRestHours: number;
     compliant: boolean;
-    violations: Record<string, unknown>[];
-  };
-};
-export type CoreProratedTargetContract = {
-  input: {
-    month: string;
-    segments: {
-      from: string;
-      to: string;
-      weeklyHours: number;
-    }[];
-    actualHours: number;
-    transitionAdjustmentHours?: number;
-    holidayDates?: string[];
-  };
-  output: {
-    proratedTargetHours: number;
-    deltaHours: number;
-    violations: Record<string, unknown>[];
-  };
-};
-export type CoreShiftComplianceContract = {
-  input: {
-    shift: {
-      type: string;
-      start: string;
-      end: string;
-    };
-    recordedBreakMinutes: number;
-    previousShiftEnd?: string;
-  };
-  output: {
-    workedHours: number;
-    requiredBreakMinutes: number;
     violations: Record<string, unknown>[];
   };
 };
@@ -106,6 +66,7 @@ export type CoreTimeRuleEvaluationContract = {
     targetHours: number;
     timezone?: string;
     holidayDates?: string[];
+    shiftWork?: boolean;
     intervals: {
       start: string;
       end: string;
@@ -118,7 +79,7 @@ export type CoreTimeRuleEvaluationContract = {
     violations: Record<string, unknown>[];
     warnings: Record<string, unknown>[];
     surchargeMinutes: {
-      category: 'NIGHT' | 'WEEKEND' | 'HOLIDAY';
+      category: 'NIGHT' | 'SATURDAY' | 'SUNDAY' | 'HOLIDAY' | 'DEC_24_31';
       ratePercent: number;
       minutes: number;
     }[];

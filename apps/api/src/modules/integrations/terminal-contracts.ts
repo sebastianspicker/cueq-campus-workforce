@@ -11,12 +11,17 @@ const POSTGRES_INT4_MAX = 2_147_483_647;
 
 export const TerminalRecordSchema = z
   .object({
-    personId: z.string().cuid(),
+    personId: z.string().cuid().optional(),
+    personExternalId: z.string().trim().min(1).max(200).optional(),
     assignmentId: z.string().cuid().optional(),
     timeTypeCode: z.string().min(1),
     startTime: utcInstant,
     endTime: utcInstant.optional(),
     note: z.string().max(1000).optional(),
+  })
+  .refine((record) => (record.personId === undefined) !== (record.personExternalId === undefined), {
+    message: 'Give either personId or personExternalId',
+    path: ['personId'],
   })
   .refine(
     (record) =>
@@ -69,27 +74,44 @@ export const TerminalHeartbeatSchema = z.object({
     ),
 });
 
+/** Names a record of the file: the person as received and, once known, the internal id. */
+const RecordReferenceSchema = z.object({
+  personId: z.string().nullable(),
+  personExternalId: z.string().optional(),
+  startTime: z.string(),
+});
+
 export const TerminalImportResultPayloadSchema = z.object({
   totalRecords: z.number().int().min(0),
   rawRows: z.number().int().min(0).optional(),
   validRows: z.number().int().min(0).optional(),
   malformedRows: z.number().int().min(0).optional(),
+  malformedRowDetails: z
+    .array(z.object({ line: z.number().int(), field: z.string(), message: z.string() }))
+    .optional(),
   created: z.number().int().min(0),
+  completed: z.number().int().min(0).default(0),
   duplicates: z.number().int().min(0),
   conflictFlags: z.array(
-    z.object({
-      personId: z.string(),
-      startTime: z.string(),
-      type: z.enum(['ABSENCE_CONFLICT', 'BOOKING_OVERLAP']),
+    RecordReferenceSchema.extend({
+      type: z.enum([
+        'ABSENCE_CONFLICT',
+        'BOOKING_OVERLAP',
+        'COVERED_BY_DEPLOYMENT',
+        'UNKNOWN_PERSON',
+        'IN_THE_FUTURE',
+        'NO_ASSIGNMENT',
+        'ASSIGNMENT_REQUIRED',
+        'TERMS_CHANGE',
+        'CLOSING_LOCKED',
+      ]),
     }),
   ),
-  unknownTimeTypes: z.array(
-    z.object({
-      personId: z.string(),
-      startTime: z.string(),
-      timeTypeCode: z.string(),
-    }),
-  ),
+  unknownTimeTypes: z.array(RecordReferenceSchema.extend({ timeTypeCode: z.string() })),
+  // These records were imported; HR may want to look at them.
+  absenceNotices: z
+    .array(RecordReferenceSchema.extend({ absenceType: z.enum(['SICK', 'TRAVEL', 'TRAINING']) }))
+    .default([]),
   ingestionChecksum: z.string().length(64),
   sorted: z.literal(true),
 });
@@ -98,7 +120,8 @@ export type TerminalRecord = z.infer<typeof TerminalRecordSchema>;
 export type TerminalSyncBatchInput = z.infer<typeof TerminalSyncBatchSchema>;
 export type TerminalSyncBatchFileInput = z.infer<typeof TerminalSyncBatchFileSchema>;
 export type TerminalHeartbeatInput = z.infer<typeof TerminalHeartbeatSchema>;
+export type TerminalImportResultPayload = z.infer<typeof TerminalImportResultPayloadSchema>;
 export type TerminalFileMetrics = Pick<
-  z.infer<typeof TerminalImportResultPayloadSchema>,
-  'rawRows' | 'validRows' | 'malformedRows'
+  TerminalImportResultPayload,
+  'rawRows' | 'validRows' | 'malformedRows' | 'malformedRowDetails'
 >;

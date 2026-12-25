@@ -29,6 +29,7 @@ export async function seedEmployment(prisma) {
       name: 'Legacy curated NRW calendar',
       legacyReference: true,
       holidayDates: reference.holidayDates,
+      region: 'DE-NW',
     },
   });
   let cursor;
@@ -65,6 +66,8 @@ export async function seedEmployment(prisma) {
         workingDays: [1, 2, 3, 4, 5],
         employmentGroupId: reference.groupId,
         holidayCalendarId: reference.calendarId,
+        // Leads and administration book no time in the demo data.
+        recordsTime: ['EMPLOYEE', 'SHIFT_PLANNER'].includes(person.role),
         policyReferences: { leave: 'leave-tvl-default@1', origin: 'legacy-reference' },
         createdAt: person.createdAt,
       })),

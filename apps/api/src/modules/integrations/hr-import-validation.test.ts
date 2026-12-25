@@ -79,8 +79,8 @@ describe('HR import employment date validation', () => {
       { ...baseRow, externalId: 'b', email: 'b@example.test', supervisorExternalId: 'c' },
       { ...baseRow, externalId: 'c', email: 'c@example.test', supervisorExternalId: 'b' },
     ]);
+    // Only the cycle itself loses its links; "a" merely reports to one of its members.
     expect(cyclic.errors).toEqual([
-      'Supervisor cycle detected for externalId="a".',
       'Supervisor cycle detected for externalId="b".',
       'Supervisor cycle detected for externalId="c".',
     ]);
@@ -103,14 +103,12 @@ describe('HR import absent columns and shared models', () => {
     expect(validateHrImportRows([parsed!]).errors).toEqual([]);
   });
 
-  it('rejects one work time model carrying different hours within a batch', () => {
+  it('refuses hours no week or day can hold', () => {
     const result = validateHrImportRows([
-      baseRow,
-      { ...baseRow, externalId: 'employee-2', email: 'two@example.test', weeklyHours: '20' },
+      { ...baseRow, weeklyHours: '169' },
+      { ...baseRow, externalId: 'employee-2', email: 'two@example.test', dailyTargetHours: '25' },
     ]);
 
-    expect(result.errors).toEqual([
-      expect.stringContaining('Work time model "Default" has conflicting hours'),
-    ]);
+    expect(result.issues.map((issue) => issue.code)).toEqual(['INVALID_HOURS', 'INVALID_HOURS']);
   });
 });

@@ -4,6 +4,8 @@ import { DocumentObjectStorage } from '../../dist/document-storage.js';
 
 const SNAPSHOT_FORMAT_VERSION = 3;
 const PAGE_SIZE = 500;
+// Covers pg_dump and two hash passes over every table and document.
+const SNAPSHOT_TIMEOUT_MS = 6 * 60 * 60 * 1000;
 
 // Discover every persisted model from the generated client rather than a list
 // which silently omits newly introduced tables.
@@ -65,11 +67,15 @@ async function hashTable(db, model, documents) {
   return { count, checksum: hash.digest('hex') };
 }
 
-/** Memory is bounded by one page; the snapshot contains hashes, never record payloads. */
+/**
+ * Memory is bounded by one page; the snapshot contains hashes, never record payloads.
+ * `whileSnapshotOpen` receives the exported snapshot id, so pg_dump can read exactly the
+ * hashed state while the application keeps writing.
+ */
 export async function snapshot(
   prisma,
   models = MODELS,
-  { documentStorage, documentCopyRoot, environment = process.env } = {},
+  { documentStorage, documentCopyRoot, environment = process.env, whileSnapshotOpen } = {},
 ) {
   return prisma.$transaction(
     async (tx) => {
@@ -80,6 +86,10 @@ export async function snapshot(
         hash: createHash('sha256'),
         count: 0,
       };
+      if (whileSnapshotOpen) {
+        const [{ id }] = await tx.$queryRaw`SELECT pg_export_snapshot() AS id`;
+        await whileSnapshotOpen(id);
+      }
       const tables = {};
       const tableChecksums = {};
       for (const model of models) {
@@ -106,24 +116,6 @@ export async function snapshot(
         checksum,
       };
     },
-    { isolationLevel: 'RepeatableRead', timeout: 300_000 },
+    { isolationLevel: 'RepeatableRead', timeout: SNAPSHOT_TIMEOUT_MS },
   );
-}
-
-export async function captureStableDump({
-  source,
-  snapshotSource = snapshot,
-  dumpSource,
-  connection,
-  tempDir,
-  dumpPath,
-  documentCopyRoot,
-}) {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    const before = await snapshotSource(source);
-    dumpSource(connection, tempDir, dumpPath);
-    const after = await snapshotSource(source, undefined, { documentCopyRoot });
-    if (before.checksum === after.checksum) return after;
-  }
-  throw new Error('SOURCE_CHANGED_DURING_BACKUP');
 }

@@ -8,12 +8,13 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import type { Prisma } from '@cueq/database';
+import { Prisma } from '@cueq/database';
 import { CreateProfileChangeSchema, ReviewProfileChangeSchema } from '@cueq/contracts';
 import { PrismaService } from '../../persistence/prisma.service.js';
 import { lockPersonWrites } from '../../platform/transactions/transaction-lock.helper.js';
 import { AuditHelper } from '../audit/public.js';
 import { assertPersonnelScope } from './personnel-scope.js';
+import { registeredOwnerId } from './hr-source-ownership.js';
 
 @Injectable()
 export class ProfileChangesService {
@@ -42,7 +43,12 @@ export class ProfileChangesService {
       });
       if (pending) throw new ConflictException('A change for this field is already pending.');
       const request = await tx.profileChangeRequest.create({
-        data: { ...input, personId: actorId, ownerSystemId: field?.ownerSystemId ?? null },
+        data: {
+          ...input,
+          requestedValue: input.requestedValue ?? Prisma.JsonNull,
+          personId: actorId,
+          ownerSystemId: field ? field.ownerSystemId : await registeredOwnerId(tx, input.fieldKey),
+        },
       });
       await this.audit.appendAudit(
         {
@@ -76,7 +82,11 @@ export class ProfileChangesService {
       const field = await tx.personnelField.findUnique({
         where: { personId_key: { personId: request.personId, key: request.fieldKey } },
       });
-      const status = profileReviewStatus(input.decision, request, field);
+      const status = profileReviewStatus(
+        input.decision,
+        request,
+        field ?? { revision: 0, ownerSystemId: await registeredOwnerId(tx, request.fieldKey) },
+      );
       const updated = await tx.profileChangeRequest.update({
         where: { id },
         data: {
@@ -88,15 +98,19 @@ export class ProfileChangesService {
         },
       });
       if (status === 'APPLIED') {
+        const value =
+          request.requestedValue === null
+            ? Prisma.JsonNull
+            : (request.requestedValue as Prisma.InputJsonValue);
         await tx.personnelField.upsert({
           where: { personId_key: { personId: request.personId, key: request.fieldKey } },
           create: {
             personId: request.personId,
             key: request.fieldKey,
-            value: request.requestedValue as Prisma.InputJsonValue,
+            value,
           },
           update: {
-            value: request.requestedValue as Prisma.InputJsonValue,
+            value,
             revision: { increment: 1 },
           },
         });

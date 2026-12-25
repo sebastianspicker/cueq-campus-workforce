@@ -1,0 +1,20 @@
+/* Rules that belong to exactly one screen. */
+
+/* Roster: people by days where there is room, otherwise the list by day. */
+.cq-roster-grid th:first-child {
+  position: sticky;
+  left: 0;
+  background: var(--cq-bg);
+}
+
+@media (width <= 45rem) {
+  .cq-roster-grid {
+    display: none;
+  }
+}
+
+@media (width > 45rem) {
+  .cq-roster-days:not([data-editable]) {
+    display: none;
+  }
+}

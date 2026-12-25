@@ -20,8 +20,6 @@
         "reason": { "type": ["string", "null"] }
       }
     },
-    "output": {
-      "$ref": "./audit-entry.schema.json"
-    }
+    "output": { "type": "object", "additionalProperties": true }
   }
 }

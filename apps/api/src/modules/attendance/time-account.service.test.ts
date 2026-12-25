@@ -1,4 +1,4 @@
-import { Role, WorkflowStatus } from '@cueq/database';
+import { Role } from '@cueq/database';
 import { describe, expect, it, vi } from 'vitest';
 import { TimeAccountService } from './time-account.service.js';
 
@@ -84,7 +84,7 @@ describe('appointment time-account lifecycle', () => {
       effectiveFrom: firstTerm.effectiveTo,
       effectiveTo: new Date('2026-04-01T00:00:00.000Z'),
     };
-    const create = vi.fn(async () => account);
+    const createMany = vi.fn(async () => ({ count: 1 }));
     const tx = {
       $queryRaw: vi.fn(async () => [{ acquired: true }]),
       closingPeriod: { findUnique: vi.fn(async () => period) },
@@ -101,7 +101,8 @@ describe('appointment time-account lifecycle', () => {
       },
       booking: { findMany: vi.fn(async () => []) },
       absence: { findMany: vi.fn(async () => []) },
-      timeAccount: { findMany: vi.fn(async () => []), update: vi.fn(), create },
+      timeAccount: { findMany: vi.fn(async () => []), update: vi.fn(), createMany },
+      workflowInstance: { findMany: vi.fn(async () => []) },
     };
     const fixture = serviceWith(tx);
 
@@ -109,76 +110,76 @@ describe('appointment time-account lifecycle', () => {
       closingPeriodId: period.id,
       created: 2,
       existing: 0,
+      discarded: 0,
     });
-    expect(create).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({
-        data: expect.objectContaining({
+    expect(createMany).toHaveBeenCalledWith({
+      data: [
+        expect.objectContaining({
           periodStart: period.periodStart,
           periodEnd: firstTerm.effectiveTo,
           targetHours: 8,
         }),
-      }),
-    );
-    expect(create).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        data: expect.objectContaining({
+        expect.objectContaining({
           periodStart: firstTerm.effectiveTo,
           periodEnd: period.periodEnd,
           targetHours: 8,
         }),
-      }),
-    );
+      ],
+    });
   });
 
-  it('recalculates an existing compatible OPEN account while preserving approved overtime', async () => {
-    const update = vi.fn(async ({ data }: { data: Record<string, number> }) => ({
-      ...account,
-      ...data,
-    }));
-    const tx = {
-      $queryRaw: vi.fn(async () => [{ acquired: true }]),
-      closingPeriod: { findUnique: vi.fn(async () => period) },
-      employmentAssignment: {
-        findMany: vi.fn(async () => [
-          {
-            id: account.assignmentId,
-            personId: account.personId,
-            employmentStartDate: null,
-            employmentEndDate: null,
-            terms: [term],
-          },
-        ]),
-      },
-      booking: {
-        findMany: vi.fn(async () => [
-          {
-            personId: account.personId,
-            assignmentId: account.assignmentId,
-            startTime: new Date('2026-03-02T08:00:00.000Z'),
-            endTime: new Date('2026-03-02T13:00:00.000Z'),
-          },
-        ]),
-      },
-      absence: { findMany: vi.fn(async () => []) },
-      timeAccount: { findMany: vi.fn(async () => [account]), update, create: vi.fn() },
-    };
-    const fixture = serviceWith(tx);
-    await expect(fixture.service.prepareClosingPeriod('actor', period.id)).resolves.toEqual({
-      closingPeriodId: period.id,
-      created: 0,
-      existing: 1,
-    });
-    expect(update).toHaveBeenCalledWith({
-      where: { id: account.id },
-      data: { targetHours: 16, actualHours: 5, balance: -11 },
-    });
-    expect(fixture.audit.appendAudit).toHaveBeenCalledWith(
-      expect.objectContaining({ action: 'TIME_ACCOUNTS_PREPARED' }),
-      tx,
-    );
-  });
+  it.each(['OPEN', 'REVIEW'])(
+    'recalculates an existing compatible account in %s, keeping approved overtime',
+    async (status) => {
+      const update = vi.fn(async ({ data }: { data: Record<string, number> }) => ({
+        ...account,
+        ...data,
+      }));
+      const tx = {
+        $queryRaw: vi.fn(async () => [{ acquired: true }]),
+        closingPeriod: { findUnique: vi.fn(async () => ({ ...period, status })) },
+        employmentAssignment: {
+          findMany: vi.fn(async () => [
+            {
+              id: account.assignmentId,
+              personId: account.personId,
+              employmentStartDate: null,
+              employmentEndDate: null,
+              terms: [term],
+            },
+          ]),
+        },
+        booking: {
+          findMany: vi.fn(async () => [
+            {
+              personId: account.personId,
+              assignmentId: account.assignmentId,
+              startTime: new Date('2026-03-02T08:00:00.000Z'),
+              endTime: new Date('2026-03-02T13:00:00.000Z'),
+            },
+          ]),
+        },
+        absence: { findMany: vi.fn(async () => []) },
+        timeAccount: { findMany: vi.fn(async () => [account]), update, create: vi.fn() },
+        workflowInstance: { findMany: vi.fn(async () => []) },
+      };
+      const fixture = serviceWith(tx);
+      await expect(fixture.service.prepareClosingPeriod('actor', period.id)).resolves.toEqual({
+        closingPeriodId: period.id,
+        created: 0,
+        existing: 1,
+        discarded: 0,
+      });
+      expect(update).toHaveBeenCalledWith({
+        where: { id: account.id },
+        data: { targetHours: 16, actualHours: 5, balance: -11 },
+      });
+      expect(fixture.audit.appendAudit).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'TIME_ACCOUNTS_PREPARED' }),
+        tx,
+      );
+    },
+  );
 
   it('loads bookings and absences once for many appointments and credits approved absences', async () => {
     const appointments = Array.from({ length: 3 }, (_, index) => ({
@@ -188,7 +189,7 @@ describe('appointment time-account lifecycle', () => {
       employmentEndDate: null,
       terms: [term],
     }));
-    const create = vi.fn(async () => account);
+    const createMany = vi.fn(async () => ({ count: 1 }));
     const tx = {
       $queryRaw: vi.fn(async () => [{ acquired: true }]),
       closingPeriod: { findUnique: vi.fn(async () => period) },
@@ -213,7 +214,8 @@ describe('appointment time-account lifecycle', () => {
           },
         ]),
       },
-      timeAccount: { findMany: vi.fn(async () => []), update: vi.fn(), create },
+      timeAccount: { findMany: vi.fn(async () => []), update: vi.fn(), createMany },
+      workflowInstance: { findMany: vi.fn(async () => []) },
     };
     const fixture = serviceWith(tx);
 
@@ -230,49 +232,58 @@ describe('appointment time-account lifecycle', () => {
       }),
     );
     // One vacation day plus one fully worked day balances; the others owe both days.
-    expect(create).toHaveBeenCalledWith({
-      data: expect.objectContaining({
-        assignmentId: 'assignment-1',
-        targetHours: 8,
-        actualHours: 8,
-        balance: 0,
-      }),
-    });
-    expect(create).toHaveBeenCalledWith({
-      data: expect.objectContaining({
-        assignmentId: 'assignment-0',
-        targetHours: 16,
-        balance: -16,
-      }),
+    expect(createMany).toHaveBeenCalledWith({
+      data: expect.arrayContaining([
+        expect.objectContaining({
+          assignmentId: 'assignment-1',
+          targetHours: 8,
+          actualHours: 8,
+          balance: 0,
+        }),
+        expect.objectContaining({
+          assignmentId: 'assignment-0',
+          targetHours: 16,
+          balance: -16,
+        }),
+      ]),
     });
   });
 
-  it('rejects a closing interval with a gap in effective appointment terms', async () => {
+  it('names every appointment that cannot be planned instead of stopping at the first', async () => {
+    const broken = (id: string, changes: object) => ({
+      id,
+      personId: `person-of-${id}`,
+      employmentStartDate: null,
+      employmentEndDate: null,
+      terms: [{ ...term, ...changes }],
+    });
     const tx = {
       $queryRaw: vi.fn(async () => [{ acquired: true }]),
       employmentAssignment: {
         findMany: vi.fn(async () => [
-          {
-            id: account.assignmentId,
-            personId: account.personId,
-            employmentStartDate: null,
-            employmentEndDate: null,
-            terms: [{ ...term, effectiveFrom: new Date('2026-03-03T00:00:00.000Z') }],
-          },
+          broken('gap', { effectiveFrom: new Date('2026-03-03T00:00:00.000Z') }),
+          broken('no-schedule', { workingDays: [] }),
         ]),
       },
-      booking: { findMany: vi.fn() },
-      timeAccount: { findMany: vi.fn() },
+      booking: { findMany: vi.fn(async () => []) },
+      absence: { findMany: vi.fn(async () => []) },
+      timeAccount: { findMany: vi.fn(async () => []) },
     };
     const fixture = serviceWith(tx);
-    // HR must be able to find the broken appointment among thousands.
-    await expect(fixture.service.countMissingForClosing(tx as never, period)).rejects.toMatchObject(
-      {
-        status: 409,
-        response: { personId: account.personId, assignmentId: account.assignmentId },
-      },
+    await expect(fixture.service.listMissingForClosing(tx as never, period)).resolves.toMatchObject(
+      [
+        { assignmentId: 'gap', reason: 'TIME_ACCOUNT_RECONCILIATION_REQUIRED' },
+        { assignmentId: 'no-schedule', reason: 'TIME_ACCOUNT_SCHEDULE_REQUIRED' },
+      ],
     );
-    expect(tx.booking.findMany).not.toHaveBeenCalled();
+    await expect(
+      fixture.service.assertCompleteForClosing(tx as never, period),
+    ).rejects.toMatchObject({
+      status: 409,
+      response: { appointments: [{ assignmentId: 'gap' }, { assignmentId: 'no-schedule' }] },
+    });
+    // Reading must not block anyone: the deciding callers take the locks.
+    expect(tx.$queryRaw).not.toHaveBeenCalled();
   });
 
   it('distinguishes missing, outdated and incompatible accounts without changing the count', async () => {
@@ -360,7 +371,7 @@ describe('appointment time-account lifecycle', () => {
       employmentTerm: {
         findMany: vi.fn(async () => [{ organizationUnitId: period.organizationUnitId }]),
       },
-      workflowInstance: { findFirst: vi.fn(async () => null) },
+      workflowInstance: { findMany: vi.fn(async () => []) },
     };
     const fixture = serviceWith(tx);
     const result = await fixture.service.split({ role: Role.HR } as never, account.id, {
@@ -402,7 +413,7 @@ describe('appointment time-account lifecycle', () => {
       employmentTerm: {
         findMany: vi.fn(async () => [{ organizationUnitId: period.organizationUnitId }]),
       },
-      workflowInstance: { findFirst: vi.fn(async () => ({ status: WorkflowStatus.APPROVED })) },
+      workflowInstance: { findMany: vi.fn(async () => []) },
     };
     const fixture = serviceWith(tx);
     await expect(
@@ -429,5 +440,123 @@ describe('appointment time-account lifecycle', () => {
         ],
       }),
     ).rejects.toThrow('preserve target, actual, balance and approved overtime totals');
+  });
+
+  it('brings in overtime approved before the account existed, into one segment only', async () => {
+    const firstTerm = { ...term, effectiveTo: new Date('2026-03-03T00:00:00.000Z') };
+    const secondTerm = { ...term, id: 'term-two', effectiveFrom: firstTerm.effectiveTo };
+    const createMany = vi.fn(async (_args: { data: Array<{ overtimeHours: number }> }) => ({}));
+    const approved = (periodEnd: string, overtimeHours: number) => ({
+      entityId: account.assignmentId,
+      requestPayload: {
+        personId: 'c00000000000000000000001',
+        periodStart: '2026-03-01T00:00:00.000Z',
+        periodEnd,
+        overtimeHours,
+        reason: 'Exam supervision ran late',
+      },
+    });
+    const tx = {
+      $queryRaw: vi.fn(async () => [{ acquired: true }]),
+      closingPeriod: { findUnique: vi.fn(async () => period) },
+      employmentAssignment: {
+        findMany: vi.fn(async () => [
+          {
+            id: account.assignmentId,
+            personId: account.personId,
+            employmentStartDate: null,
+            employmentEndDate: null,
+            terms: [firstTerm, secondTerm],
+          },
+        ]),
+      },
+      booking: { findMany: vi.fn(async () => []) },
+      absence: { findMany: vi.fn(async () => []) },
+      timeAccount: { findMany: vi.fn(async () => []), update: vi.fn(), createMany },
+      workflowInstance: {
+        findMany: vi.fn(async () => [
+          approved('2026-03-03T00:00:00.000Z', 2),
+          approved(period.periodEnd.toISOString(), 5),
+          approved('2026-04-30T23:59:59.000Z', 7),
+        ]),
+      },
+    };
+
+    await serviceWith(tx).service.prepareClosingPeriod('actor', period.id);
+
+    expect(
+      createMany.mock.calls.flatMap(([args]) => args.data.map((row) => row.overtimeHours)),
+    ).toEqual([2, 5]);
+  });
+});
+
+describe('discarding a prepared account', () => {
+  const discard = (tx: Record<string, unknown>, role: Role = Role.HR) => {
+    const fixture = serviceWith(tx);
+    return {
+      fixture,
+      result: fixture.service.discard({ role } as never, account.id, {
+        reason: 'Appointment ends in February',
+      }),
+    };
+  };
+  /** An undecided request, filed against the appointment as the application does. */
+  const waiting = (periodEnd: Date | string) => ({
+    entityId: account.assignmentId,
+    requestPayload: {
+      personId: account.personId,
+      periodStart: account.periodStart.toISOString(),
+      periodEnd: new Date(periodEnd).toISOString(),
+      overtimeHours: 3,
+      reason: 'Inventur im Lager',
+    },
+  });
+  const world = (overtime: number, open: unknown[] = []) => ({
+    $queryRaw: vi.fn(async () => [{ acquired: true }]),
+    employmentTerm: { findMany: vi.fn(async () => [term]) },
+    workflowInstance: { findMany: vi.fn(async () => open) },
+    timeAccount: {
+      findUnique: vi.fn(async () => ({ ...account, overtimeHours: decimal(overtime) })),
+      delete: vi.fn(async () => account),
+    },
+  });
+
+  it('removes it from an unlocked month and audits what it held', async () => {
+    const tx = world(0);
+    const { fixture, result } = discard(tx);
+    await expect(result).resolves.toMatchObject({ id: account.id });
+    expect(
+      fixture.closingLocks.assertClosingPeriodsUnlockedForRangesInTransaction,
+    ).toHaveBeenCalled();
+    expect(tx.timeAccount.delete).toHaveBeenCalledWith({ where: { id: account.id } });
+    expect(fixture.audit.appendAudit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'TIME_ACCOUNT_DISCARDED',
+        before: expect.objectContaining({ actualHours: 4 }),
+        reason: 'Appointment ends in February',
+      }),
+      tx,
+    );
+  });
+
+  it('keeps approved and requested overtime', async () => {
+    const midnightAfter = new Date(account.periodEnd.getTime() + 1000);
+    for (const tx of [
+      world(2),
+      world(0, [{ entityId: account.id, requestPayload: null }]),
+      world(0, [waiting(account.periodEnd)]),
+      world(0, [waiting(midnightAfter)]),
+    ]) {
+      await expect(discard(tx).result).rejects.toMatchObject({
+        response: { code: 'TIME_ACCOUNT_HAS_OVERTIME' },
+      });
+      expect(tx.timeAccount.delete).not.toHaveBeenCalled();
+    }
+    // A request for a later month does not hold this account.
+    const later = new Date(account.periodEnd.getTime() + 20 * 86_400_000);
+    await expect(discard(world(0, [waiting(later)])).result).resolves.toMatchObject({
+      id: account.id,
+    });
+    await expect(discard(world(0), Role.TEAM_LEAD).result).rejects.toMatchObject({ status: 403 });
   });
 });

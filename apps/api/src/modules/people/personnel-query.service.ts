@@ -4,24 +4,48 @@ import { Inject, Injectable } from '@nestjs/common';
 import { Prisma } from '@cueq/database';
 import {
   CursorQuerySchema,
+  OutboundChangesQuerySchema,
   PersonnelQuerySchema,
   ProfileChangesQuerySchema,
 } from '@cueq/contracts';
 import { PrismaService } from '../../persistence/prisma.service.js';
+import {
+  activeGrantSql,
+  currentTermSql,
+  grantsSql,
+} from '../../application/authorization/current-staff.js';
 import { cursorPage, cursorSqlWhere, cursorWhere } from '../../persistence/queries/cursor-page.js';
 import { assertPersonnelScope, personnelScope } from './personnel-scope.js';
+import { AuditHelper } from '../audit/public.js';
+import { recordPersonnelReads } from './personnel-read-audit.js';
+import { personNames } from './person-names.js';
+
+/** Every word has to occur in the first or the last name; LIKE wildcards count as text. */
+function nameSearch(search = '') {
+  const words = search.split(/\s+/).filter(Boolean);
+  if (!words.length) return Prisma.empty;
+  return Prisma.join(
+    words.map((word) => {
+      const pattern = `%${word.replace(/[\\%_]/g, '\\$&')}%`;
+      return Prisma.sql`AND (p."firstName" ILIKE ${pattern} OR p."lastName" ILIKE ${pattern})`;
+    }),
+    ' ',
+  );
+}
 
 @Injectable()
 export class PersonnelQueryService {
-  constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
+  constructor(
+    @Inject(PrismaService) private readonly prisma: PrismaService,
+    @Inject(AuditHelper) private readonly audit: AuditHelper,
+  ) {}
 
   async directory(actorId: string, query: unknown) {
     const input = parseRequest(PersonnelQuerySchema, query);
-    const search = input.search
-      ? Prisma.sql`AND (p."firstName" ILIKE ${'%' + input.search + '%'} OR p."lastName" ILIKE ${'%' + input.search + '%'})`
-      : Prisma.empty;
+    const now = new Date();
+    const search = nameSearch(input.search);
     const unit = input.organizationUnitId
-      ? Prisma.sql`AND EXISTS (SELECT 1 FROM employment_assignments a JOIN employment_terms t ON t."assignmentId" = a.id WHERE a."personId" = p.id AND t."organizationUnitId" = ${input.organizationUnitId} AND (t."effectiveFrom" IS NULL OR t."effectiveFrom" <= CURRENT_TIMESTAMP) AND (t."effectiveTo" IS NULL OR t."effectiveTo" > CURRENT_TIMESTAMP))`
+      ? Prisma.sql`AND EXISTS (SELECT 1 FROM employment_assignments a JOIN employment_terms t ON t."assignmentId" = a.id WHERE a."personId" = p.id AND t."organizationUnitId" = ${input.organizationUnitId} AND ${currentTermSql(now)})`
       : Prisma.empty;
     const rows = await this.prisma.$queryRaw<
       Array<{ id: string; firstName: string; lastName: string; createdAt: Date }>
@@ -42,8 +66,9 @@ export class PersonnelQueryService {
 
   async organizations(actorId: string, query: unknown) {
     const input = parseRequest(CursorQuerySchema, query);
+    const now = new Date();
     const scope = (unit: Prisma.Sql) =>
-      Prisma.sql`EXISTS (SELECT 1 FROM capability_grants g WHERE g."granteeId" = ${actorId} AND g.capability = 'personnel.read' AND g."revokedAt" IS NULL AND g."activeFrom" <= CURRENT_TIMESTAMP AND (g."activeTo" IS NULL OR g."activeTo" > CURRENT_TIMESTAMP) AND (g.scope = 'GLOBAL' OR (g.scope = 'ORGANIZATION' AND g."targetId" = ${unit}) OR (g.scope IN ('SELF','PERSON') AND EXISTS (SELECT 1 FROM employment_assignments a JOIN employment_terms t ON t."assignmentId" = a.id WHERE a."personId" = CASE WHEN g.scope = 'SELF' THEN ${actorId} ELSE g."targetId" END AND t."organizationUnitId" = ${unit} AND (t."effectiveFrom" IS NULL OR t."effectiveFrom" <= CURRENT_TIMESTAMP) AND (t."effectiveTo" IS NULL OR t."effectiveTo" > CURRENT_TIMESTAMP)))))`;
+      Prisma.sql`EXISTS (SELECT 1 FROM ${grantsSql(now)} WHERE g."granteeId" = ${actorId} AND g.capability = 'personnel.read' AND ${activeGrantSql(now)} AND (g.scope = 'GLOBAL' OR (g.scope = 'ORGANIZATION' AND g."targetId" = ${unit}) OR (g.scope IN ('SELF','PERSON') AND EXISTS (SELECT 1 FROM employment_assignments a JOIN employment_terms t ON t."assignmentId" = a.id WHERE a."personId" = CASE WHEN g.scope = 'SELF' THEN ${actorId} ELSE g."targetId" END AND t."organizationUnitId" = ${unit} AND ${currentTermSql(now)}))))`;
     const rows = await this.prisma.$queryRaw<
       Array<{ id: string; name: string; parentId: string | null; createdAt: Date }>
     >(Prisma.sql`
@@ -80,6 +105,7 @@ export class PersonnelQueryService {
         updatedAt: true,
       },
     });
+    await recordPersonnelReads(this.prisma, this.audit, actorId, [personId], 'profile');
     return { ...person, fields };
   }
 
@@ -99,12 +125,24 @@ export class PersonnelQueryService {
       where: { id: { in: ids.map((r) => r.id) } },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
+    // The requested values are contact data.
+    await recordPersonnelReads(
+      this.prisma,
+      this.audit,
+      actorId,
+      rows.slice(0, input.limit).map((r) => r.personId),
+      'profile-changes',
+    );
+    const names = await personNames(
+      this.prisma,
+      rows.map((r) => r.personId),
+    );
     return cursorPage(
       rows,
       input.limit,
       'createdAt',
       (r) => r.createdAt,
-      (r) => r,
+      (r) => ({ ...r, personName: names.get(r.personId) ?? '' }),
     );
   }
 
@@ -120,13 +158,16 @@ export class PersonnelQueryService {
         effectiveFrom: Date;
         effectiveTo: Date | null;
         createdAt: Date;
+        relatedPersonName: string;
       }>
     >(Prisma.sql`
-      SELECT r.* FROM personnel_relationships r JOIN persons p ON p.id = r."relatedPersonId"
+      SELECT r.*, p."firstName" || ' ' || p."lastName" AS "relatedPersonName"
+      FROM personnel_relationships r JOIN persons p ON p.id = r."relatedPersonId"
       WHERE r."subjectPersonId" = ${personId} AND ${personnelScope(actorId, 'personnel.read')}
         AND ${cursorSqlWhere('createdAt', Prisma.sql`r."createdAt"`, Prisma.sql`r.id`, input.cursor)}
       ORDER BY r."createdAt", r.id LIMIT ${input.limit + 1}
     `);
+    await recordPersonnelReads(this.prisma, this.audit, actorId, [personId], 'relationships');
     return cursorPage(
       rows,
       input.limit,
@@ -152,10 +193,38 @@ export class PersonnelQueryService {
     );
   }
 
-  async outbound(sourceSystemId: string, query: unknown) {
+  /** What a connector needs to continue after losing its own state. */
+  async sourceRecords(sourceSystemId: string, query: unknown) {
     const input = parseRequest(CursorQuerySchema, query);
-    const rows = await this.prisma.personnelChangeOutbox.findMany({
+    const rows = await this.prisma.externalHrRecord.findMany({
       where: { sourceSystemId, ...cursorWhere('createdAt', input.cursor) },
+      select: {
+        id: true,
+        externalRecordId: true,
+        personId: true,
+        revision: true,
+        createdAt: true,
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      take: input.limit + 1,
+    });
+    const names = await personNames(
+      this.prisma,
+      rows.map((r) => r.personId),
+    );
+    return cursorPage(
+      rows,
+      input.limit,
+      'createdAt',
+      (r) => r.createdAt,
+      (r) => ({ ...r, personName: names.get(r.personId) ?? '' }),
+    );
+  }
+
+  async outbound(actorId: string, sourceSystemId: string, query: unknown) {
+    const input = parseRequest(OutboundChangesQuerySchema, query);
+    const rows = await this.prisma.personnelChangeOutbox.findMany({
+      where: { sourceSystemId, status: input.status, ...cursorWhere('createdAt', input.cursor) },
       include: {
         request: {
           select: { personId: true, fieldKey: true, requestedValue: true, expectedRevision: true },
@@ -164,12 +233,26 @@ export class PersonnelQueryService {
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       take: input.limit + 1,
     });
+    await recordPersonnelReads(
+      this.prisma,
+      this.audit,
+      actorId,
+      rows.slice(0, input.limit).map((r) => r.request.personId),
+      'outbound',
+    );
+    const names = await personNames(
+      this.prisma,
+      rows.map((r) => r.request.personId),
+    );
     return cursorPage(
       rows,
       input.limit,
       'createdAt',
       (r) => r.createdAt,
-      (r) => r,
+      (r) => ({
+        ...r,
+        request: { ...r.request, personName: names.get(r.request.personId) ?? '' },
+      }),
     );
   }
 }

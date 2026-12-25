@@ -24,7 +24,6 @@ more detail.
 - [Frontend](FRONTEND.md): routes, state, localization, and interface conventions.
 - [Architecture decisions](design-decisions/index.md): reasons behind major
   design choices.
-- [Domain schema index](generated/db-schema.md): generated list of JSON Schemas.
 
 ## Configure and operate
 

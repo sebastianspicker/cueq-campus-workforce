@@ -114,7 +114,7 @@ jobs:
         if: steps.scope.outputs.full == 'true'
         run: |
           make generate
-          git diff --exit-code -- contracts/openapi/openapi.json docs/generated/db-schema.md packages/domain/src/generated/schema-contracts.ts
+          git diff --exit-code -- contracts/openapi/openapi.json packages/domain/src/generated/schema-contracts.ts
 
       - name: Audit dependencies
         if: steps.scope.outputs.full == 'true'

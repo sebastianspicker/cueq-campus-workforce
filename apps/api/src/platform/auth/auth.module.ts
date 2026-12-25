@@ -6,6 +6,10 @@ import { OidcIdentityProviderAdapter } from './oidc-identity-provider.adapter.js
 import { SamlIdentityProviderAdapter } from './saml-identity-provider.adapter.js';
 import { AuthGuard } from './guards/auth.guard.js';
 import { RolesGuard } from './guards/roles.guard.js';
+import {
+  AUDIT_WRITER_PORT,
+  type AuditWriterPort,
+} from '../../application/ports/audit-writer.port.js';
 import { PrismaModule } from '../../persistence/prisma.module.js';
 import { PrismaService } from '../../persistence/prisma.service.js';
 
@@ -19,9 +23,13 @@ import { PrismaService } from '../../persistence/prisma.service.js';
     SamlIdentityProviderAdapter,
     {
       provide: APP_GUARD,
-      inject: [Reflector, AuthService, PrismaService],
-      useFactory: (reflector: Reflector, authService: AuthService, prisma: PrismaService) =>
-        new AuthGuard(reflector, authService, prisma),
+      inject: [Reflector, AuthService, PrismaService, AUDIT_WRITER_PORT],
+      useFactory: (
+        reflector: Reflector,
+        authService: AuthService,
+        prisma: PrismaService,
+        audit: AuditWriterPort,
+      ) => new AuthGuard(reflector, authService, prisma, audit),
     },
     {
       provide: APP_GUARD,

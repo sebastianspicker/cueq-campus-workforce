@@ -3,147 +3,136 @@
 import { useState } from 'react';
 import { useTranslations } from 'next-intl';
 import {
-  CreateEmploymentAssignmentSchema,
-  CreateEmploymentTermSchema,
-  EmploymentAssignmentPageSchema,
-  EmploymentAssignmentSchema,
-  EmploymentTermPageSchema,
-  EmploymentTermSchema,
+  EmploymentAssignmentRecordSchema,
+  NamedEmploymentAssignmentPageSchema,
+  type EmploymentAssignment,
 } from '@cueq/contracts';
 import { PageShell } from '../../../components/PageShell';
 import { SectionCard } from '../../../components/SectionCard';
-import { FormField } from '../../../components/FormField';
 import { NativeForm } from '../../../shared/native-hr/native-form';
-import { NativeFacts, NativePanel } from '../../../shared/native-hr/native-panels';
+import { NativePanel } from '../../../shared/native-hr/native-panels';
+import { PersonFilter } from '../../../shared/native-hr/person-filter';
+import { useDirectoryReach } from '../../../shared/native-hr/use-directory-reach';
+import { useMe } from '../../../shared/native-hr/use-me';
 import { useNativeCollection } from '../../../shared/native-hr/use-native-resource';
-import { assignmentFields, termFields } from './employment-fields';
-import { OwnTimeAccounts } from './time-accounts';
+import { Absences } from './absences';
+import { AppointmentDetail } from './appointment-detail';
+import { AppointmentList, openedAppointment } from './appointment-list';
+import { AppointmentInput, assignmentFields } from './employment-fields';
 import { EmploymentConfiguration } from './employment-configuration';
+import { LeaveAccount } from './leave-account';
+import { TimeAccounts } from './time-accounts';
 
-const CreatedAssignmentSchema = EmploymentAssignmentSchema.omit({
-  terms: true,
-  termsNextCursor: true,
-});
 export default function EmploymentPage() {
-  const t = useTranslations('pages.nativeHr');
-  const [personId, setPersonId] = useState('');
-  const [query, setQuery] = useState('');
+  const t = useTranslations('pages.employment');
+  const me = useMe();
+  const manage = me.can('personnel.manage');
+  const reach = useDirectoryReach(me.id);
+  const others = manage || reach.others;
+  const [person, setPerson] = useState({ id: '', name: '' });
   const [selected, setSelected] = useState<string | null>(null);
   const resource = useNativeCollection(
-    `/v1/employment/assignments${query}`,
-    EmploymentAssignmentPageSchema,
+    `/v1/employment/assignments${person.id ? `?personId=${encodeURIComponent(person.id)}` : ''}`,
+    NamedEmploymentAssignmentPageSchema,
   );
+  const items = resource.data?.items ?? [];
+  const assignment = openedAppointment(items, selected, me.assignmentId);
   return (
-    <PageShell title={t('employmentTitle')} description={t('employmentDescription')}>
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          setQuery(personId ? `?personId=${encodeURIComponent(personId)}` : '');
-          setSelected(null);
-        }}
-      >
-        <FormField label={t('fields.personId')}>
-          <input value={personId} onChange={(event) => setPersonId(event.target.value)} />
-        </FormField>
-        <button type="submit">{t('search')}</button>
-      </form>
+    <PageShell title={t('title')} description={t('description')}>
+      {others ? (
+        <PersonFilter
+          label={t('whose')}
+          ownHint={t('ownShown')}
+          person={person}
+          onChange={(next) => {
+            setPerson(next);
+            setSelected(null);
+          }}
+        />
+      ) : null}
       <NativePanel
         title="appointments"
         phase={resource.phase}
-        empty={!resource.data?.items.length}
+        refreshing={resource.refreshing}
+        error={resource.error}
         reload={resource.load}
         more={resource.data?.nextCursor ? resource.more : undefined}
       >
-        <ul className="cq-list-stack">
-          {resource.data?.items.map((item) => (
-            <li key={item.id} className="cq-list-item">
-              <button
-                type="button"
-                className="cq-btn-ghost"
-                aria-pressed={selected === item.id}
-                onClick={() => setSelected(item.id)}
-              >
-                {item.label}
-              </button>
-              <NativeFacts
-                values={{
-                  assignmentId: item.id,
-                  personId: item.personId,
-                  sourceSystem: item.sourceSystem,
-                  employmentStartDate: item.employmentStartDate,
-                  employmentEndDate: item.employmentEndDate,
-                }}
-              />
-              {item.termsNextCursor ? <p>{t('historyAvailable')}</p> : null}
-            </li>
-          ))}
-        </ul>
+        <AppointmentList
+          items={items}
+          selected={assignment?.id ?? null}
+          empty={t(manage ? 'noneManage' : 'none')}
+          onSelect={setSelected}
+        />
       </NativePanel>
-      {resource.phase === 'ready' &&
-      selected &&
-      resource.data?.items.some((item) => item.id === selected) ? (
-        <EmploymentTerms key={selected} assignmentId={selected} />
+      {assignment ? (
+        <OpenAppointment
+          key={assignment.id}
+          assignment={assignment}
+          manage={manage}
+          chosen={selected !== null}
+          after={resource.load}
+        />
       ) : null}
-      <SectionCard>
-        <details>
-          <summary>{t('createAppointment')}</summary>
-          <NativeForm
-            path="/v1/employment/assignments"
-            fields={assignmentFields}
-            inputSchema={CreateEmploymentAssignmentSchema}
-            responseSchema={CreatedAssignmentSchema}
-            after={resource.load}
-          />
-        </details>
-      </SectionCard>
-      <OwnTimeAccounts />
-      <EmploymentConfiguration />
+      {manage ? <CreateAppointment after={resource.load} /> : null}
+      {manage ? <EmploymentConfiguration /> : null}
     </PageShell>
   );
 }
-function EmploymentTerms({ assignmentId }: { assignmentId: string }) {
-  const t = useTranslations('pages.nativeHr');
-  const resource = useNativeCollection(
-    `/v1/employment/assignments/${assignmentId}/terms`,
-    EmploymentTermPageSchema,
-  );
+
+function OpenAppointment({
+  assignment,
+  manage,
+  chosen,
+  after,
+}: {
+  assignment: EmploymentAssignment;
+  manage: boolean;
+  chosen: boolean;
+  after: () => Promise<unknown>;
+}) {
+  const me = useMe();
+  const isHr = me.role === 'HR' || me.role === 'ADMIN';
   return (
-    <NativePanel
-      title="termHistory"
-      phase={resource.phase}
-      empty={!resource.data?.items.length}
-      reload={resource.load}
-      more={resource.data?.nextCursor ? resource.more : undefined}
-    >
-      {resource.data?.items.map((term) => (
-        <div key={term.id} className="cq-list-item">
-          <NativeFacts
-            values={{
-              effectiveFrom: term.effectiveFrom,
-              effectiveTo: term.effectiveTo,
-              organizationUnitId: term.organizationUnitId,
-              supervisorId: term.supervisorId,
-              workTimeModelId: term.workTimeModelId,
-              weeklyHours: term.weeklyHours,
-              dailyTargetHours: term.dailyTargetHours,
-              workingDays: term.workingDays,
-              employmentGroupId: term.employmentGroupId,
-              holidayCalendarId: term.holidayCalendarId,
-            }}
-          />
-        </div>
-      ))}
+    <>
+      <AppointmentDetail
+        assignment={assignment}
+        manage={manage && assignment.personId !== me.id}
+        focus={chosen}
+        after={after}
+      />
+      {/* The API gives time accounts to their owner and HR only. */}
+      {isHr || assignment.personId === me.id ? (
+        <TimeAccounts assignmentId={assignment.id} personId={assignment.personId} manage={isHr} />
+      ) : null}
+      {isHr && assignment.personId !== me.id ? <Absences assignment={assignment} /> : null}
+      {isHr ? (
+        <LeaveAccount
+          assignmentId={assignment.id}
+          personId={assignment.personId}
+          manage={assignment.personId !== me.id}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function CreateAppointment({ after }: { after: () => Promise<unknown> }) {
+  const t = useTranslations('pages.employment');
+  return (
+    <SectionCard>
       <details>
-        <summary>{t('appendTerms')}</summary>
-        <p>{t('futureTerms')}</p>
+        <summary>{t('create')}</summary>
+        <p>{t('createHint')}</p>
         <NativeForm
-          path={`/v1/employment/assignments/${assignmentId}/terms`}
-          fields={termFields}
-          inputSchema={CreateEmploymentTermSchema}
-          responseSchema={EmploymentTermSchema}
-          after={resource.load}
+          path="/v1/employment/assignments"
+          fields={assignmentFields}
+          inputSchema={AppointmentInput}
+          responseSchema={EmploymentAssignmentRecordSchema}
+          submitLabel="employmentCreate"
+          after={after}
         />
       </details>
-    </NativePanel>
+    </SectionCard>
   );
 }

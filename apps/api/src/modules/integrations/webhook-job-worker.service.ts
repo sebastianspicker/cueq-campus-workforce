@@ -7,10 +7,16 @@ import { AuditHelper } from '../audit/public.js';
 import { dispatchWebhookEvent } from './webhook-dispatch-event.js';
 import { postWebhook } from './webhooks/webhook-http-client.js';
 import { decryptWebhookSigningSecret } from './webhooks/webhook-secret-envelope.js';
-import type { WebhookDispatchSettings } from './webhook-dispatch-settings.js';
+import {
+  webhookScheduleSettings,
+  type WebhookDispatchSettings,
+} from './webhook-dispatch-settings.js';
+import { dispatchDueWebhooks } from './webhook-dispatch-run.js';
+import { purgeFinishedWebhookEvents } from './webhook-event-retention.js';
+import { errorReason } from './error-reason.js';
 import { finalizeJobItem, renewJobOwnership, type JobOwnership } from './webhook-job-ownership.js';
 
-/** Recovers existing administrator jobs. Outbox activity never creates a job. */
+/** Works through dispatch jobs. It starts one itself only when automatic dispatch is configured. */
 @Injectable()
 export class WebhookJobWorker implements OnApplicationBootstrap {
   private readonly owner = randomUUID();
@@ -32,11 +38,35 @@ export class WebhookJobWorker implements OnApplicationBootstrap {
     this.running = true;
     try {
       await this.runActiveJob();
-    } catch {
-      this.logger.warn('Webhook job paused; an expired lease will be recovered.');
+      if (await this.startDueJob()) await this.runActiveJob();
+    } catch (error) {
+      this.logger.warn(
+        `Webhook job paused (${errorReason(error)}); an expired lease will be recovered.`,
+      );
     } finally {
       this.running = false;
     }
+  }
+
+  @Interval(3_600_000)
+  async purge() {
+    const { retentionMs } = webhookScheduleSettings();
+    if (retentionMs === 0) return;
+    try {
+      await purgeFinishedWebhookEvents(this.prisma, retentionMs);
+    } catch (error) {
+      this.logger.warn(`Webhook event retention will retry (${errorReason(error)}).`);
+    }
+  }
+
+  private async startDueJob(): Promise<boolean> {
+    const { autoDispatchMs } = webhookScheduleSettings();
+    if (autoDispatchMs === 0) return false;
+    const job = await dispatchDueWebhooks(
+      { prisma: this.prisma, auditHelper: this.auditHelper },
+      autoDispatchMs,
+    );
+    return job !== null;
   }
 
   private async runActiveJob() {
@@ -63,12 +93,12 @@ export class WebhookJobWorker implements OnApplicationBootstrap {
     const ownership = { id: job.id, owner: this.owner, generation: job.generation + 1 };
     try {
       await this.processItems(ownership, settings, job.requestedById);
-    } catch {
-      await this.prisma.webhookDispatchJob.updateMany({
-        where: ownership,
-        data: { failureCode: 'WORKER_INTERRUPTED' },
-      });
-      throw new Error('Dispatch interrupted.');
+    } catch (error) {
+      // The first failure is the one worth logging, also when this write fails too.
+      await this.prisma.webhookDispatchJob
+        .updateMany({ where: ownership, data: { failureCode: 'WORKER_INTERRUPTED' } })
+        .catch(() => undefined);
+      throw error;
     }
   }
 

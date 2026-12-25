@@ -7,10 +7,15 @@ export type NormalizedTerminalRecords = {
   duplicateRecordsInPayload: number;
 };
 
+/** The person as received; a staff number never equals an internal id. */
+function personReference(record: TerminalRecord): string {
+  return record.personId ?? `external:${record.personExternalId}`;
+}
+
 function terminalRecordSortKey(record: TerminalRecord): string {
   return [
     record.startTime,
-    record.personId,
+    personReference(record),
     record.assignmentId ?? '',
     record.timeTypeCode,
     record.endTime ?? '',
@@ -19,7 +24,7 @@ function terminalRecordSortKey(record: TerminalRecord): string {
 }
 
 function terminalRecordDedupeKey(record: TerminalRecord): string {
-  return `${record.personId}:${record.timeTypeCode}:${record.startTime}:${record.endTime ?? ''}`;
+  return `${personReference(record)}:${record.timeTypeCode}:${record.startTime}:${record.endTime ?? ''}`;
 }
 
 function sortTerminalRecords(records: TerminalRecord[]): TerminalRecord[] {

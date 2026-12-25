@@ -1,12 +1,17 @@
 import { cursorPage, cursorWhere } from '../../persistence/queries/cursor-page.js';
-import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import { ForbiddenException } from '@nestjs/common';
 import { Role, type Prisma } from '@cueq/database';
 import { evaluateOnCallRestCompliance } from '@cueq/domain';
+import { getWorkingTimeRules } from '@cueq/policy';
+import { berlinDate } from '../attendance/public.js';
 import { ListOnCallDeploymentsQuerySchema, ListOnCallRotationsQuerySchema } from '@cueq/contracts';
+import { shiftsOfPeople } from '../../application/roster/person-shifts.js';
 import type { AuthenticatedIdentity } from '../../platform/auth/auth.types.js';
 import type { PrismaService } from '../../persistence/prisma.service.js';
+import { parseRequest } from '../../platform/http/validation/zod-validation.pipe.js';
 import { APPROVAL_ROLES, assertCanActForPerson, type AssignmentHelper } from '../people/public.js';
 import { onCallDateWindowWhere } from './oncall-date-window.js';
+import { bookedWork, REST_LOOKBACK_MS, restInput } from './call-out-rest.js';
 
 type OnCallActor = { id: string; organizationUnitId: string };
 
@@ -21,7 +26,7 @@ export async function listOnCallRotations(
     throw new ForbiddenException('Role does not permit reading rotations.');
   }
 
-  const parsed = ListOnCallRotationsQuerySchema.parse(query ?? {});
+  const parsed = parseRequest(ListOnCallRotationsQuerySchema, query);
   const scopedPersonId = user.role === Role.EMPLOYEE ? actor.id : parsed.personId;
   const assignmentId = scopedPersonId
     ? (
@@ -44,9 +49,13 @@ export async function listOnCallRotations(
     where.organizationUnitId = actor.organizationUnitId;
   }
   const rows = await prisma.onCallRotation.findMany({
-    where: { AND: [where, cursorWhere('startTime', parsed.cursor)] },
-    orderBy: [{ startTime: 'asc' }, { id: 'asc' }],
+    where: { AND: [where, cursorWhere('startTime', parsed.cursor, parsed.order)] },
+    orderBy: [{ startTime: parsed.order }, { id: parsed.order }],
     take: parsed.limit + 1,
+    include: {
+      person: { select: { firstName: true, lastName: true } },
+      organizationUnit: { select: { name: true } },
+    },
   });
   return cursorPage(
     rows,
@@ -62,6 +71,9 @@ export async function listOnCallRotations(
       endTime: row.endTime.toISOString(),
       rotationType: row.rotationType,
       note: row.note,
+      firstName: row.person.firstName,
+      lastName: row.person.lastName,
+      organizationUnitName: row.organizationUnit.name,
     }),
   );
 }
@@ -77,7 +89,7 @@ export async function listOnCallDeployments(
     throw new ForbiddenException('Role does not permit reading deployments.');
   }
 
-  const parsed = ListOnCallDeploymentsQuerySchema.parse(query ?? {});
+  const parsed = parseRequest(ListOnCallDeploymentsQuerySchema, query);
   const scopedPersonId = user.role === Role.EMPLOYEE ? actor.id : parsed.personId;
   const assignmentId = scopedPersonId
     ? (
@@ -103,9 +115,13 @@ export async function listOnCallDeployments(
   }
 
   const deployments = await prisma.onCallDeployment.findMany({
-    where: { AND: [where, cursorWhere('startTime', parsed.cursor)] },
-    orderBy: [{ startTime: 'asc' }, { id: 'asc' }],
+    where: { AND: [where, cursorWhere('startTime', parsed.cursor, parsed.order)] },
+    orderBy: [{ startTime: parsed.order }, { id: parsed.order }],
     take: parsed.limit + 1,
+    include: {
+      person: { select: { firstName: true, lastName: true } },
+      rotation: { select: { organizationUnit: { select: { name: true } } } },
+    },
   });
   return cursorPage(
     deployments,
@@ -123,6 +139,9 @@ export async function listOnCallDeployments(
       ticketReference: deployment.ticketReference,
       eventReference: deployment.eventReference,
       description: deployment.description,
+      firstName: deployment.person.firstName,
+      lastName: deployment.person.lastName,
+      organizationUnitName: deployment.rotation.organizationUnit.name,
     }),
   );
 }
@@ -132,33 +151,19 @@ export async function onCallCompliance(
   assignmentHelper: AssignmentHelper,
   user: AuthenticatedIdentity,
   actor: OnCallActor,
-  personId?: string,
-  nextShiftStart?: string,
+  personId: string | undefined,
+  nextShiftStart: string,
   assignmentId?: string,
 ) {
   const targetPersonId = personId ?? actor.id;
   assertCanActForPerson(user, actor.id, targetPersonId);
-  if (!nextShiftStart) {
-    throw new BadRequestException('nextShiftStart query parameter is required.');
-  }
-
   const shiftStart = new Date(nextShiftStart);
-  if (Number.isNaN(shiftStart.getTime())) {
-    throw new BadRequestException('nextShiftStart must be a valid ISO datetime.');
-  }
   const assignment = await assignmentHelper.selectAssignment(
     targetPersonId,
     assignmentId,
     undefined,
     shiftStart,
   );
-  // Deployments stay person-wide because rest obligations follow the person
-  // across concurrent appointments.
-  const deployments = await prisma.onCallDeployment.findMany({
-    where: { personId: targetPersonId, startTime: { lt: shiftStart } },
-    orderBy: { endTime: 'desc' },
-    take: 20,
-  });
   const activeRotation = await prisma.onCallRotation.findFirst({
     where: {
       personId: targetPersonId,
@@ -168,21 +173,37 @@ export async function onCallCompliance(
     },
     orderBy: { startTime: 'desc' },
   });
-  const result = evaluateOnCallRestCompliance({
-    rotationStart:
-      activeRotation?.startTime.toISOString() ??
-      deployments[deployments.length - 1]?.startTime.toISOString() ??
-      nextShiftStart,
-    rotationEnd:
-      activeRotation?.endTime.toISOString() ??
-      deployments[0]?.endTime.toISOString() ??
-      nextShiftStart,
-    nextShiftStart,
-    deployments: deployments.map((deployment) => ({
-      start: deployment.startTime.toISOString(),
-      end: deployment.endTime.toISOString(),
-    })),
+  const rest = await restBeforeShift(prisma, targetPersonId, shiftStart);
+  const result = evaluateOnCallRestCompliance(rest, {
+    restRule: getWorkingTimeRules(berlinDate(shiftStart)).restRule,
   });
 
   return { personId: targetPersonId, rotationId: activeRotation?.id ?? null, ...result };
+}
+
+/** The call-outs before a shift and the work before them, as the roster judges them. */
+async function restBeforeShift(prisma: PrismaService, personId: string, shiftStart: Date) {
+  const from = new Date(shiftStart.getTime() - REST_LOOKBACK_MS);
+  const before = { startTime: { lt: shiftStart }, endTime: { gt: from } };
+  const [deployments, bookings, assigned] = await Promise.all([
+    prisma.onCallDeployment.findMany({
+      where: { personId, ...before },
+      select: { startTime: true, endTime: true },
+    }),
+    bookedWork(prisma, { personIds: [personId], from, to: shiftStart }),
+    shiftsOfPeople(prisma, {
+      personIds: [personId],
+      from,
+      // Includes a shift planned for exactly this time, whose end is then known.
+      to: new Date(shiftStart.getTime() + 1),
+      publishedOnly: true,
+    }),
+  ]);
+  const shifts = assigned.map(({ shift }) => shift);
+  const isAsked = ({ startTime }: { startTime: Date }) =>
+    startTime.getTime() === shiftStart.getTime();
+  return restInput(
+    { startTime: shiftStart, endTime: shifts.find(isAsked)?.endTime },
+    { deployments, bookings, shifts: shifts.filter((shift) => !isAsked(shift)) },
+  );
 }

@@ -4,12 +4,17 @@ import { PersonnelFieldKeySchema, ReconcilePersonnelSchema } from '@cueq/contrac
 import { parseCsvRecords } from '../../platform/serialization/csv/parse-csv.js';
 import { parseRequest } from '../../platform/http/validation/zod-validation.pipe.js';
 
+/** An empty cell leaves the value as it is, so clearing needs a marker of its own. */
+const CLEAR = '#CLEAR';
+
 export function personnelCsvPayload(csv: string) {
   let parsed: ReturnType<typeof parseCsvRecords>;
   try {
     parsed = parseCsvRecords(csv);
-  } catch {
-    throw new BadRequestException('Malformed reconciliation CSV.');
+  } catch (error) {
+    throw new BadRequestException(
+      `Invalid reconciliation CSV: ${error instanceof Error ? error.message : 'parse error'}`,
+    );
   }
   const required = ['personId', 'externalRecordId', 'expectedSourceRevision', 'revision'];
   const allowed = new Set([...required, ...PersonnelFieldKeySchema.options]);
@@ -29,7 +34,7 @@ export function personnelCsvPayload(csv: string) {
       fields: Object.fromEntries(
         PersonnelFieldKeySchema.options
           .filter((key) => Boolean(row[key]))
-          .map((key) => [key, row[key]]),
+          .map((key) => [key, row[key] === CLEAR ? null : row[key]]),
       ),
     })),
   });

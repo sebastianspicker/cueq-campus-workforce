@@ -43,15 +43,48 @@ function validateBookingCorrectionRange(
 }
 
 export const BookingCorrectionSchema = BookingCorrectionFieldsSchema.extend({
-  reason: z.string().min(10, 'Correction reason must be at least 10 characters'),
+  reason: z.string().trim().min(10, 'Correction reason must be at least 10 characters').max(1000),
 }).superRefine(validateBookingCorrectionRange);
-export type BookingCorrection = z.infer<typeof BookingCorrectionSchema>;
 
 /** Correction payload as stored on the workflow; the reason lives on the workflow itself. */
-export const BookingCorrectionPayloadSchema = BookingCorrectionFieldsSchema.superRefine(
+export const BookingCorrectionPayloadSchema = BookingCorrectionFieldsSchema.extend({
+  /** The booking as it was when the correction was asked for. */
+  previous: z
+    .object({
+      startTime: DateTimeSchema,
+      endTime: DateTimeSchema.nullable(),
+      timeTypeId: IdSchema,
+    })
+    .optional(),
+}).superRefine(validateBookingCorrectionRange);
+export type BookingCorrectionPayload = z.infer<typeof BookingCorrectionPayloadSchema>;
+
+/** A booking that was forgotten; it is written once the request is approved. */
+const MissingBookingFieldsSchema = z.object({
+  personId: IdSchema,
+  assignmentId: IdSchema,
+  timeTypeId: IdSchema,
+  startTime: DateTimeSchema,
+  endTime: DateTimeSchema,
+});
+export const MissingBookingPayloadSchema = MissingBookingFieldsSchema.superRefine(
   validateBookingCorrectionRange,
 );
-export type BookingCorrectionPayload = z.infer<typeof BookingCorrectionPayloadSchema>;
+export type MissingBookingPayload = z.infer<typeof MissingBookingPayloadSchema>;
+
+/** Without a person the request is for the caller. */
+export const MissingBookingSchema = MissingBookingFieldsSchema.partial({
+  personId: true,
+  assignmentId: true,
+})
+  .extend({ reason: z.string().trim().min(10).max(1000) })
+  .superRefine(validateBookingCorrectionRange);
+
+/** Both kinds of request behind the workflow type BOOKING_CORRECTION. */
+export const BookingRequestPayloadSchema = z.union([
+  BookingCorrectionPayloadSchema,
+  MissingBookingPayloadSchema,
+]);
 
 export const BookingSchema = z.object({
   id: IdSchema,

@@ -1,76 +1,93 @@
 'use client';
 
+import { useState } from 'react';
 import { useTranslations } from 'next-intl';
 import {
-  PersonnelFieldKeySchema,
+  HrSourceRecordPageSchema,
   PersonnelOutboundChangePageSchema,
-  PersonnelReconciliationResultSchema,
-  ReconcilePersonnelRecordSchema,
-  ReconcilePersonnelSchema,
+  ProfileChangeStatusSchema,
+  type HrSource,
 } from '@cueq/contracts';
-import { SectionCard } from '../../../components/SectionCard';
-import { NativeForm } from '../../../shared/native-hr/native-form';
-import { NativeFacts, NativePanel } from '../../../shared/native-hr/native-panels';
+import { FormField } from '../../../components/FormField';
+import { DetailHeading } from '../../../shared/native-hr/detail-heading';
+import { NativePanel } from '../../../shared/native-hr/native-panels';
 import { useNativeCollection } from '../../../shared/native-hr/use-native-resource';
 import { CsvReconciliation } from './source-csv';
+import { SingleRecord } from './source-record';
+import { OutboundTable, RecordTable } from './source-tables';
 
-const SingleRecordSchema = {
-  parse: (input: unknown) =>
-    ReconcilePersonnelSchema.parse({ records: [ReconcilePersonnelRecordSchema.parse(input)] }),
-};
-export function HrSourceDetail({ sourceId }: { sourceId: string }) {
-  const t = useTranslations('pages.nativeHr');
-  const outbound = useNativeCollection(
-    `/v1/hr/sources/${sourceId}/outbound-changes`,
+export function HrSourceDetail({ source }: { source: HrSource }) {
+  const t = useTranslations('pages.hrAdmin');
+  const common = useTranslations('pages.nativeHr');
+  const base = `/v1/hr/sources/${source.id}`;
+  const [status, setStatus] = useState('PENDING_SYNC');
+  const conflicts = useNativeCollection(
+    `${base}/outbound-changes?status=CONFLICT`,
     PersonnelOutboundChangePageSchema,
   );
+  const outbound = useNativeCollection(
+    `${base}/outbound-changes?status=${status}`,
+    PersonnelOutboundChangePageSchema,
+  );
+  const records = useNativeCollection(`${base}/records`, HrSourceRecordPageSchema);
+  const reload = () => Promise.all([conflicts.load(), outbound.load(), records.load()]);
   return (
     <>
-      <SectionCard>
-        <h2>{t('reconcile')}</h2>
-        <p>{t('reconcileDescription')}</p>
-        <NativeForm
-          key={sourceId}
-          path={`/v1/hr/sources/${sourceId}/reconcile`}
-          inputSchema={SingleRecordSchema}
-          responseSchema={PersonnelReconciliationResultSchema}
-          fields={[
-            { key: 'personId' },
-            { key: 'externalRecordId' },
-            { key: 'expectedSourceRevision', nullable: true },
-            { key: 'revision' },
-            ...PersonnelFieldKeySchema.options.map((key) => ({
-              key: `fields.${key}`,
-              optional: true,
-            })),
-          ]}
-          submitLabel="reconcile"
-          after={outbound.load}
-        />
-      </SectionCard>
-      <CsvReconciliation sourceId={sourceId} after={outbound.load} />
+      <DetailHeading>{source.name}</DetailHeading>
+      <NativePanel
+        title="hrAdminConflicts"
+        phase={conflicts.phase}
+        refreshing={conflicts.refreshing}
+        error={conflicts.error}
+        reload={conflicts.load}
+        more={conflicts.data?.nextCursor ? conflicts.more : undefined}
+      >
+        {conflicts.data?.items.length ? (
+          <OutboundTable changes={conflicts.data.items} />
+        ) : (
+          <p>{t('noConflicts')}</p>
+        )}
+      </NativePanel>
       <NativePanel
         title="outbound"
         phase={outbound.phase}
-        empty={!outbound.data?.items.length}
+        refreshing={outbound.refreshing}
+        error={outbound.error}
         reload={outbound.load}
         more={outbound.data?.nextCursor ? outbound.more : undefined}
       >
-        {outbound.data?.items.map((item) => (
-          <div key={item.id} className="cq-list-item">
-            <strong>{t(`values.${item.status}`)}</strong>
-            <NativeFacts
-              values={{
-                personId: item.request.personId,
-                fieldKey: item.request.fieldKey,
-                requestedValue: item.request.requestedValue,
-                expectedRevision: item.request.expectedRevision,
-                acknowledgedRevision: item.acknowledgedRevision,
-              }}
-            />
-          </div>
-        ))}
+        <p>{t('outboundIntro')}</p>
+        <FormField label={common('fields.status')}>
+          <select value={status} onChange={(event) => setStatus(event.target.value)}>
+            {ProfileChangeStatusSchema.options.map((option) => (
+              <option key={option} value={option}>
+                {common(`values.${option}`)}
+              </option>
+            ))}
+          </select>
+        </FormField>
+        {outbound.data?.items.length ? (
+          <OutboundTable changes={outbound.data.items} />
+        ) : (
+          <p>{t('noOutbound')}</p>
+        )}
       </NativePanel>
+      <NativePanel
+        title="hrAdminRecords"
+        phase={records.phase}
+        refreshing={records.refreshing}
+        error={records.error}
+        reload={records.load}
+        more={records.data?.nextCursor ? records.more : undefined}
+      >
+        {records.data?.items.length ? (
+          <RecordTable records={records.data.items} />
+        ) : (
+          <p>{t('noRecords')}</p>
+        )}
+      </NativePanel>
+      <CsvReconciliation sourceId={source.id} after={reload} />
+      <SingleRecord sourceId={source.id} after={reload} />
     </>
   );
 }

@@ -14,6 +14,15 @@ export const TimeTypeCategorySchema = z.enum([
 ]);
 export type TimeTypeCategory = z.infer<typeof TimeTypeCategorySchema>;
 
+/** Categories the API counts as working time; an API test compares them with the rule engine. */
+export const WORKING_TIME_CATEGORIES: readonly TimeTypeCategory[] = [
+  'WORK',
+  'DEPLOYMENT',
+  'HOME_OFFICE',
+  'TRAINING',
+  'ERRAND',
+];
+
 export const BookingSourceSchema = z.enum([
   'TERMINAL',
   'WEB',
@@ -22,7 +31,6 @@ export const BookingSourceSchema = z.enum([
   'MANUAL',
   'CORRECTION',
 ]);
-export type BookingSource = z.infer<typeof BookingSourceSchema>;
 
 export const TimeTypeSchema = z.object({
   id: z.string(),
@@ -37,4 +45,23 @@ export const TimeTypeSchema = z.object({
 export type TimeType = z.infer<typeof TimeTypeSchema>;
 
 export const TimeTypeListSchema = z.array(TimeTypeSchema);
-export type TimeTypeList = z.infer<typeof TimeTypeListSchema>;
+
+/** Code and category never change: bookings and imports rely on what they mean. */
+export const CreateTimeTypeSchema = z
+  .object({
+    code: z.string().regex(/^[A-Z][A-Z0-9_]{1,29}$/, 'Use capital letters, digits and _.'),
+    name: z.string().trim().min(1).max(100),
+    nameEn: z.string().trim().min(1).max(100).optional(),
+    category: TimeTypeCategorySchema,
+  })
+  .strict();
+export const UpdateTimeTypeSchema = z
+  .object({
+    name: z.string().trim().min(1).max(100).optional(),
+    nameEn: z.string().trim().min(1).max(100).nullable().optional(),
+    isActive: z.boolean().optional(),
+  })
+  .strict();
+export const TimeTypeListQuerySchema = z.object({
+  includeInactive: z.enum(['true', 'false']).optional(),
+});

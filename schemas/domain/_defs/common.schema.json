@@ -16,14 +16,6 @@
     "date": {
       "type": "string",
       "format": "date"
-    },
-    "email": {
-      "type": "string",
-      "format": "email"
-    },
-    "nonNegativeNumber": {
-      "type": "number",
-      "minimum": 0
     }
   }
 }

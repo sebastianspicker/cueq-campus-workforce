@@ -8,4 +8,4 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/lib.sh"
 
 run_pnpm --filter '@cueq/api...' build
-node apps/api/dist/commands/migrate-webhook-secrets.js "$@"
+node --env-file-if-exists="${SCRIPT_DIR}/../.env" apps/api/dist/commands/migrate-webhook-secrets.js "$@"

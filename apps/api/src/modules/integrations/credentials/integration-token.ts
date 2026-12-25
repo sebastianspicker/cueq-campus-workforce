@@ -1,7 +1,16 @@
 /** Shared-token verifier with timing-safe equal-length comparison and no production fallback credential. */
 import { timingSafeEqual } from 'node:crypto';
-import { ForbiddenException, InternalServerErrorException } from '@nestjs/common';
+import { ForbiddenException, InternalServerErrorException, Logger } from '@nestjs/common';
 import { isDevelopmentOrTest } from '../../../platform/runtime-environment.js';
+
+/** Missing tokens only disable their own routes, so the API still starts. */
+export function warnAboutMissingIntegrationTokens() {
+  if (isDevelopmentOrTest()) return;
+  for (const name of ['HR_IMPORT_TOKEN', 'TERMINAL_GATEWAY_TOKEN']) {
+    if (process.env[name]?.trim()) continue;
+    new Logger('Integrations').warn(`${name} is not set; every request that needs it will fail.`);
+  }
+}
 
 function tokenMatches(input: string, expected: string): boolean {
   const left = Buffer.from(input, 'utf8');

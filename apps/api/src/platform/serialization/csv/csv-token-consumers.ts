@@ -3,20 +3,27 @@ import { consumeRowBreak, type CsvParserState } from './csv-parser-state.js';
 
 /** Consumes a delimiter only outside quoted fields. */
 export function consumeDelimiter(state: CsvParserState, char: string): boolean {
-  if (char !== ',' || state.inQuotes) return false;
+  if (char !== ',' || state.field === 'quoted') return false;
   state.row.push(state.current);
   state.current = '';
+  state.field = 'plain';
   return true;
 }
 
-/** Consumes LF, CR, and CRLF only when they terminate an unquoted record. */
+/** Counts LF, CR, and CRLF as one line and ends the record when they stand outside quotes. */
 export function consumeLineBreak(
   state: CsvParserState,
   char: string,
   next: string | undefined,
 ): number | null {
-  const isLineBreak = char === '\n' || char === '\r';
-  if (!isLineBreak || state.inQuotes) return null;
-  consumeRowBreak(state);
-  return char === '\r' && next === '\n' ? 1 : 0;
+  if (char !== '\n' && char !== '\r') return null;
+  state.line += 1;
+  const isPair = char === '\r' && next === '\n';
+  if (state.field === 'quoted') {
+    state.current += isPair ? '\r\n' : char;
+  } else {
+    consumeRowBreak(state);
+    state.rowLine = state.line;
+  }
+  return isPair ? 1 : 0;
 }

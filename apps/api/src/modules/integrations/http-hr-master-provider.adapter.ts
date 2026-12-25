@@ -6,21 +6,25 @@ import type { HrMasterProviderPort, HrMasterRecord } from './hr-master-provider.
 import { MAX_HR_IMPORT_RECORDS } from './hr-import-validation.js';
 
 const MAX_HR_PROVIDER_RESPONSE_BYTES = 2_000_000;
-const boundedText = z.string().min(1).max(320);
+const boundedText = z.string().max(320).trim().min(1);
+const hours = z.string().max(50).trim().min(1);
+const date = z.string().date();
 
+/** Anything an HR system may not know can be left out; null means "none". */
 const HrMasterApiRecordSchema = z.object({
   externalId: boundedText,
   firstName: boundedText,
   lastName: boundedText,
-  email: z.string().email().max(320),
-  role: boundedText,
-  organizationUnit: boundedText,
-  workTimeModel: boundedText,
-  weeklyHours: z.string().min(1).max(50),
-  dailyTargetHours: z.string().min(1).max(50),
-  supervisorExternalId: boundedText.optional(),
-  employmentStartDate: z.string().date().optional(),
-  employmentEndDate: z.string().date().optional(),
+  email: z.string().max(320).trim().email(),
+  role: boundedText.optional(),
+  organizationUnit: boundedText.optional(),
+  workTimeModel: boundedText.optional(),
+  weeklyHours: hours.optional(),
+  dailyTargetHours: hours.optional(),
+  supervisorExternalId: boundedText.nullish(),
+  employmentStartDate: date.nullish(),
+  employmentEndDate: date.nullish(),
+  changeDate: date.nullish(),
 });
 
 const HrMasterApiResponseSchema = z.union([
@@ -33,6 +37,14 @@ const HrMasterApiResponseSchema = z.union([
 const DEFAULT_TIMEOUT_MS = 10_000;
 const MIN_TIMEOUT_MS = 100;
 const MAX_TIMEOUT_MS = 60_000;
+
+/** Names where the first fault is, never the value: the payload holds personal data. */
+function firstSchemaIssue(json: unknown): string {
+  const records = Array.isArray(json) ? json : (json as { records?: unknown } | null)?.records;
+  const issue = z.array(HrMasterApiRecordSchema).max(MAX_HR_IMPORT_RECORDS).safeParse(records).error
+    ?.issues[0];
+  return issue ? ` at records[${issue.path.join('.')}]` : '';
+}
 
 async function readBoundedJson(response: Response): Promise<unknown> {
   const declaredLength = Number(response.headers.get('content-length'));
@@ -65,9 +77,10 @@ async function readBoundedJson(response: Response): Promise<unknown> {
     offset += chunk.byteLength;
   }
   try {
-    return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+    // Replacing invalid bytes would store damaged names without a word.
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as unknown;
   } catch {
-    throw new BadGatewayException('HR master API returned invalid JSON.');
+    throw new BadGatewayException('HR master API returned invalid JSON or invalid UTF-8.');
   }
 }
 
@@ -139,23 +152,17 @@ export class HttpHrMasterProvider implements HrMasterProviderPort {
       const json = await readBoundedJson(response);
       const parsed = HrMasterApiResponseSchema.safeParse(json);
       if (!parsed.success) {
-        throw new BadGatewayException('HR master API returned an invalid payload schema.');
+        throw new BadGatewayException(
+          `HR master API returned an invalid payload schema${firstSchemaIssue(json)}.`,
+        );
       }
 
       const records = Array.isArray(parsed.data) ? parsed.data : parsed.data.records;
       return records.map((record) => ({
-        externalId: record.externalId,
-        firstName: record.firstName,
-        lastName: record.lastName,
-        email: record.email,
-        role: record.role,
-        organizationUnit: record.organizationUnit,
-        workTimeModel: record.workTimeModel,
-        weeklyHours: record.weeklyHours,
-        dailyTargetHours: record.dailyTargetHours,
-        supervisorExternalId: record.supervisorExternalId,
-        employmentStartDate: record.employmentStartDate,
-        employmentEndDate: record.employmentEndDate,
+        ...record,
+        employmentStartDate: record.employmentStartDate ?? undefined,
+        employmentEndDate: record.employmentEndDate ?? undefined,
+        changeDate: record.changeDate ?? undefined,
       }));
     } catch (error) {
       if (error instanceof BadGatewayException || error instanceof ServiceUnavailableException) {

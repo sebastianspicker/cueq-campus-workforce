@@ -36,8 +36,52 @@ describe('reporting schema public barrel', () => {
     );
   });
 
+  it.each([
+    ['a window inside a month', '2026-03-02', '2026-03-16'],
+    ['a cut-off end', '2026-03-01', '2026-03-30'],
+    ['a February that ends early in a leap year', '2028-02-01', '2028-02-28'],
+  ])('accepts absence reports for whole months only, not %s', (_case, from, to) => {
+    const custom = { reportType: 'TEAM_ABSENCE', groupBy: 'NONE', metrics: ['days'], from, to };
+    expect(reporting.TeamAbsenceQuerySchema.safeParse({ from, to }).success).toBe(false);
+    expect(reporting.CustomReportPreviewQuerySchema.safeParse(custom).success).toBe(false);
+    expect(reporting.CustomReportPreviewQueryParamsSchema.safeParse(custom).success).toBe(false);
+    expect(reporting.OeOvertimeQuerySchema.safeParse({ from, to }).success).toBe(true);
+  });
+
+  it('accepts one or several whole months, including a leap February', () => {
+    for (const [from, to] of [
+      ['2026-03-01', '2026-03-31'],
+      ['2027-12-01', '2028-02-29'],
+      ['2028-01-01', '2028-12-31'],
+    ])
+      expect(reporting.TeamAbsenceQuerySchema.safeParse({ from, to }).success).toBe(true);
+  });
+
+  it('limits every report to 366 days', () => {
+    const year = { from: '2028-01-01', to: '2028-12-31' };
+    const longer = { from: '2028-01-01', to: '2029-01-01' };
+    const custom = { reportType: 'OE_OVERTIME', groupBy: 'NONE', metrics: ['people'] };
+    for (const schema of [
+      reporting.OeOvertimeQuerySchema,
+      reporting.ClosingCompletionQuerySchema,
+      reporting.AuditSummaryQuerySchema,
+      reporting.ComplianceSummaryQuerySchema,
+    ]) {
+      expect(schema.safeParse(year).success).toBe(true);
+      expect(schema.safeParse(longer).success).toBe(false);
+    }
+    expect(reporting.CustomReportPreviewQuerySchema.safeParse({ ...custom, ...year }).success).toBe(
+      true,
+    );
+    expect(
+      reporting.CustomReportPreviewQuerySchema.safeParse({ ...custom, ...longer }).success,
+    ).toBe(false);
+    expect(
+      reporting.TeamAbsenceQuerySchema.safeParse({ from: '2028-01-01', to: '2029-01-31' }).success,
+    ).toBe(false);
+  });
+
   it('keeps the organization-date query schemas as one shared schema instance with identical range errors', () => {
-    expect(reporting.TeamAbsenceQuerySchema).toBe(reporting.OeOvertimeQuerySchema);
     expect(reporting.OeOvertimeQuerySchema).toBe(reporting.ClosingCompletionQuerySchema);
     expect(
       reporting.TeamAbsenceQuerySchema.parse({

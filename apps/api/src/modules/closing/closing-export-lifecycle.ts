@@ -1,10 +1,9 @@
 /** Executes the locked, idempotent closing-export lifecycle inside one transaction. */
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { ClosingStatus, type Prisma } from '@cueq/database';
 import { applyCutoffLock } from '@cueq/domain';
 import type { AuthenticatedIdentity } from '../../platform/auth/auth.types.js';
 import type { AuditHelper, EventOutboxHelper } from '../audit/public.js';
-import type { AssignmentHelper } from '../people/public.js';
 import {
   buildClosingExportArtifact,
   closingExportResponse,
@@ -12,9 +11,12 @@ import {
   type ExistingClosingExportRun,
 } from './closing-export-artifact.js';
 import { toCoreClosingStatus } from '../../platform/transactions/closing-lock.helper.js';
-import { lockClosingPeriodWrites } from '../../platform/transactions/transaction-lock.helper.js';
+import {
+  lockClosingPeriodWrites,
+  lockEmploymentPopulationWrites,
+} from '../../platform/transactions/transaction-lock.helper.js';
 import { toClosingActorRole, toPersistenceClosingStatus } from './closing-mapping.js';
-import type { TimeAccountsPort } from '../attendance/public.js';
+import type { ClosingAccount, TimeAccountsPort } from '../attendance/public.js';
 
 type ClosingExportActor = {
   id: string;
@@ -22,7 +24,6 @@ type ClosingExportActor = {
 };
 
 type ClosingExportLifecycleDependencies = {
-  assignmentHelper: Pick<AssignmentHelper, 'resolveInterval'>;
   auditHelper: Pick<AuditHelper, 'appendAudit'>;
   eventOutboxHelper: Pick<EventOutboxHelper, 'enqueueDomainEvent'>;
   timeAccounts: Pick<TimeAccountsPort, 'assertCompleteForClosing'>;
@@ -38,28 +39,40 @@ export async function runClosingExportLifecycle(
   await lockClosingPeriodWrites(tx, closingPeriodId);
   const period = await tx.closingPeriod.findUnique({ where: { id: closingPeriodId } });
   if (!period) throw new NotFoundException('Closing period not found.');
-  await dependencies.timeAccounts.assertCompleteForClosing(tx, period);
+  await lockEmploymentPopulationWrites(tx);
+  const matched = await dependencies.timeAccounts.assertCompleteForClosing(tx, period);
+  const accounts = await withPersonnelNumbers(tx, matched);
+  const exportArtifact = buildClosingExportArtifact(accounts, format, closingPeriodId);
+  const latestRun = await tx.exportRun.findFirst({
+    where: { closingPeriodId },
+    orderBy: [{ exportedAt: 'desc' }, { id: 'desc' }],
+  });
+  const unchanged = hasSameNumbers(accounts, latestRun, closingPeriodId);
+  const exported = period.status === ClosingStatus.EXPORTED;
+  if (exported && latestRun && !unchanged) {
+    throw new ConflictException({
+      code: 'CLOSING_EXPORT_CHANGED',
+      message:
+        'The hours or personnel numbers have changed since this month was exported. Request a post-close correction to export a new file.',
+    });
+  }
 
-  const exportArtifact = await buildExportArtifact(
-    tx,
-    period,
-    format,
-    closingPeriodId,
-    dependencies.assignmentHelper,
-  );
   const existingRun = await findExistingExportRun(
     tx,
     closingPeriodId,
     format,
     exportArtifact.checksum,
   );
-  if (isCommittedExport(existingRun, period.status)) {
-    return closingExportResponse(existingRun, exportArtifact);
+  if (existingRun && isCommittedExport(existingRun, period.status)) {
+    // Every further hand-out of the payroll data leaves a trace.
+    await auditRepeatedExport(dependencies.auditHelper, actor.id, existingRun, tx);
+    return closingExportResponse(existingRun);
   }
 
-  const periodRequiresTransition = period.status !== ClosingStatus.EXPORTED;
   await transitionPeriodForExport(tx, period.status, closingPeriodId, actor.role);
-  const exportRun = await persistExportRun(
+  // Read before this run is stored: what it is going to replace.
+  const replaces = await replacementOf(tx, closingPeriodId, latestRun);
+  let exportRun = await persistExportRun(
     tx,
     existingRun,
     closingPeriodId,
@@ -67,94 +80,64 @@ export async function runClosingExportLifecycle(
     exportArtifact,
     actor.id,
   );
-  if (existingRun && !periodRequiresTransition) {
+  if (existingRun && exported) {
     await auditArtifactBackfill(dependencies.auditHelper, actor.id, existingRun, exportRun, tx);
-    return closingExportResponse(exportRun, exportArtifact);
+    return closingExportResponse(exportRun);
   }
 
-  await auditAndPublishExport(dependencies, actor.id, closingPeriodId, exportRun, tx);
-  return closingExportResponse(exportRun, exportArtifact);
+  if (existingRun && !unchanged) {
+    // Back to earlier numbers: that file is the valid one again.
+    exportRun = await tx.exportRun.update({
+      where: { id: existingRun.id },
+      data: { exportedAt: new Date() },
+    });
+  }
+  await auditExport(dependencies.auditHelper, actor.id, exportRun, tx);
+  // Payroll is not told twice about numbers it already has.
+  if (!(existingRun && unchanged)) {
+    await publishExport(dependencies.eventOutboxHelper, closingPeriodId, exportRun, replaces, tx);
+  }
+  return closingExportResponse(exportRun);
 }
 
-async function buildExportArtifact(
-  tx: Prisma.TransactionClient,
-  period: { organizationUnitId: string | null; periodStart: Date; periodEnd: Date },
-  format: string,
+/** Compared in that run's format, so that another format of the same numbers counts as the same. */
+function hasSameNumbers(
+  accounts: Awaited<ReturnType<typeof withPersonnelNumbers>>,
+  run: ExistingClosingExportRun | null,
   closingPeriodId: string,
-  assignmentHelper: Pick<AssignmentHelper, 'resolveInterval'>,
-): Promise<ClosingExportArtifact> {
-  const accounts: Array<{
-    personId: string;
-    assignmentId: string;
-    periodStart: Date;
-    periodEnd: Date;
-    targetHours: Prisma.Decimal;
-    actualHours: Prisma.Decimal;
-    balance: Prisma.Decimal;
-  }> = [];
-  let cursor: string | undefined;
-  for (;;) {
-    const page = await tx.timeAccount.findMany({
-      where: {
-        ...(cursor ? { id: { gt: cursor } } : {}),
-        ...(period.organizationUnitId
-          ? {
-              assignment: {
-                terms: {
-                  some: {
-                    organizationUnitId: period.organizationUnitId,
-                    AND: [
-                      {
-                        OR: [{ effectiveFrom: null }, { effectiveFrom: { lte: period.periodEnd } }],
-                      },
-                      { OR: [{ effectiveTo: null }, { effectiveTo: { gt: period.periodStart } }] },
-                    ],
-                  },
-                },
-              },
-            }
-          : {}),
-        periodStart: { gte: period.periodStart },
-        periodEnd: { lte: period.periodEnd },
-      },
-      select: {
-        id: true,
-        personId: true,
-        assignmentId: true,
-        periodStart: true,
-        periodEnd: true,
-        targetHours: true,
-        actualHours: true,
-        balance: true,
-      },
-      orderBy: { id: 'asc' },
-      take: 500,
-    });
-    if (!page.length) break;
-    for (const account of page) {
-      // A stored account must already be split at incompatible term boundaries.
-      // Never invent proportional allocation of its approved overtime/balance.
-      const employment = await assignmentHelper.resolveInterval(
-        account.personId,
-        account.periodStart,
-        account.periodEnd,
-        account.assignmentId,
-        tx,
-      );
-      if (!period.organizationUnitId || employment.organizationUnitId === period.organizationUnitId)
-        accounts.push(account);
-    }
-    const lastAccount = page.at(-1);
-    if (!lastAccount) break;
-    cursor = lastAccount.id;
-  }
-  accounts.sort(
-    (left, right) =>
-      left.personId.localeCompare(right.personId) ||
-      left.assignmentId.localeCompare(right.assignmentId) ||
-      left.periodStart.getTime() - right.periodStart.getTime(),
+): boolean {
+  return (
+    run !== null &&
+    buildClosingExportArtifact(accounts, run.format, closingPeriodId).checksum === run.checksum
   );
-  return buildClosingExportArtifact(accounts, format, closingPeriodId);
+}
+
+/** Every new file replaces what was exported for this period before. */
+async function replacementOf(
+  tx: Prisma.TransactionClient,
+  closingPeriodId: string,
+  latestRun: ExistingClosingExportRun | null,
+) {
+  if (!latestRun) return { revision: 1, supersedesExportRunId: null };
+  const earlier = await tx.exportRun.count({ where: { closingPeriodId } });
+  return { revision: earlier + 1, supersedesExportRunId: latestRun.id };
+}
+
+/** In the order the files have always had, so that the same numbers give the same checksum. */
+async function withPersonnelNumbers(tx: Prisma.TransactionClient, accounts: ClosingAccount[]) {
+  const people = await tx.person.findMany({
+    where: { id: { in: [...new Set(accounts.map((account) => account.personId))] } },
+    select: { id: true, externalId: true },
+  });
+  const numbers = new Map(people.map((person) => [person.id, person.externalId]));
+  return accounts
+    .map((account) => ({ ...account, externalId: numbers.get(account.personId) ?? null }))
+    .sort(
+      (left, right) =>
+        left.personId.localeCompare(right.personId) ||
+        left.assignmentId.localeCompare(right.assignmentId) ||
+        left.periodStart.getTime() - right.periodStart.getTime(),
+    );
 }
 
 function findExistingExportRun(
@@ -168,11 +151,8 @@ function findExistingExportRun(
   });
 }
 
-function isCommittedExport(
-  run: ExistingClosingExportRun | null,
-  status: ClosingStatus,
-): run is ExistingClosingExportRun {
-  return Boolean(run?.artifact && run.contentType && status === ClosingStatus.EXPORTED);
+function isCommittedExport(run: ExistingClosingExportRun, status: ClosingStatus): boolean {
+  return Boolean(run.artifact && run.contentType && status === ClosingStatus.EXPORTED);
 }
 
 async function transitionPeriodForExport(
@@ -261,14 +241,31 @@ async function auditArtifactBackfill(
   );
 }
 
-async function auditAndPublishExport(
-  dependencies: ClosingExportLifecycleDependencies,
+async function auditRepeatedExport(
+  auditHelper: Pick<AuditHelper, 'appendAudit'>,
   actorId: string,
-  closingPeriodId: string,
   exportRun: ExistingClosingExportRun,
   tx: Prisma.TransactionClient,
 ): Promise<void> {
-  await dependencies.auditHelper.appendAudit(
+  await auditHelper.appendAudit(
+    {
+      actorId,
+      action: 'CLOSING_EXPORT_REPEATED',
+      entityType: 'ExportRun',
+      entityId: exportRun.id,
+      after: { checksum: exportRun.checksum, format: exportRun.format },
+    },
+    tx,
+  );
+}
+
+async function auditExport(
+  auditHelper: Pick<AuditHelper, 'appendAudit'>,
+  actorId: string,
+  exportRun: ExistingClosingExportRun,
+  tx: Prisma.TransactionClient,
+): Promise<void> {
+  await auditHelper.appendAudit(
     {
       actorId,
       action: 'CLOSING_EXPORTED',
@@ -282,7 +279,16 @@ async function auditAndPublishExport(
     },
     tx,
   );
-  await dependencies.eventOutboxHelper.enqueueDomainEvent(
+}
+
+async function publishExport(
+  eventOutboxHelper: Pick<EventOutboxHelper, 'enqueueDomainEvent'>,
+  closingPeriodId: string,
+  exportRun: ExistingClosingExportRun,
+  replaces: { revision: number; supersedesExportRunId: string | null },
+  tx: Prisma.TransactionClient,
+): Promise<void> {
+  await eventOutboxHelper.enqueueDomainEvent(
     {
       eventType: 'export.ready',
       aggregateType: 'ExportRun',
@@ -292,6 +298,7 @@ async function auditAndPublishExport(
         format: exportRun.format,
         recordCount: exportRun.recordCount,
         checksum: exportRun.checksum,
+        ...replaces,
       },
     },
     tx,

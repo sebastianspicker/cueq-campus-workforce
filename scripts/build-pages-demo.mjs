@@ -16,6 +16,9 @@ for (const fileName of ['index.html', 'demo.css', 'demo.js']) {
 }
 
 await cp(applicationCssSource, resolve(outputRoot, 'app.css'));
+await cp(resolve(dirname(applicationCssSource), 'fonts'), resolve(outputRoot, 'fonts'), {
+  recursive: true,
+});
 await cp(resolve(repositoryRoot, 'apps/web/src/app/icon.svg'), resolve(outputRoot, 'icon.svg'));
 
 const applicationCss = await readFile(applicationCssSource, 'utf8');

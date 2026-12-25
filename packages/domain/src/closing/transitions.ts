@@ -1,4 +1,4 @@
-import type { RuleViolation } from '../types.js';
+import type { RuleViolation, ViolationCode } from '../types.js';
 import { toViolation } from '../rule-outcomes/violation.js';
 
 export type ClosingStatus = 'OPEN' | 'REVIEW' | 'APPROVED' | 'EXPORTED';
@@ -20,7 +20,7 @@ type ClosingActionHandler = (input: CutoffTransitionInput) => CutoffTransitionRe
 
 function rejected(
   input: CutoffTransitionInput,
-  code: string,
+  code: ViolationCode,
   message: string,
 ): CutoffTransitionResult {
   return {

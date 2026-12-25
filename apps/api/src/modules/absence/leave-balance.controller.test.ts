@@ -15,9 +15,12 @@ const USER = {
 describe('LeaveBalanceController', () => {
   it('rejects array-valued asOfDate query parameters', () => {
     const leaveBalance = vi.fn();
-    const controller = new LeaveBalanceController({
-      leaveBalance,
-    } as unknown as AbsenceDomainService);
+    const controller = new LeaveBalanceController(
+      {
+        leaveBalance,
+      } as unknown as AbsenceDomainService,
+      {} as never,
+    );
 
     expect(() => controller.getMe(USER, undefined, ['2026-03-01', '2026-03-02'])).toThrow(
       BadRequestException,

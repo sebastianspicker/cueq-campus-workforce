@@ -71,9 +71,14 @@ export const CreateLifecycleInstanceSchema = z
     baseDate: DateSchema,
   })
   .strict();
+export const CancelLifecycleInstanceSchema = z
+  .object({ reason: z.string().trim().min(1).max(1000) })
+  .strict();
 export const LifecycleInstanceQuerySchema = CursorQuerySchema.extend({
   personId: IdSchema.optional(),
   assignmentId: IdSchema.optional(),
+  /** FINISHED: completed or cancelled. */
+  status: z.enum(['ACTIVE', 'FINISHED']).optional(),
 });
 export const TaskInboxQuerySchema = CursorQuerySchema.extend({
   status: z.enum(['OPEN', 'DONE']).optional(),
@@ -85,6 +90,34 @@ export const CompleteLifecycleTaskSchema = z
 export const CreateTaskGroupSchema = z
   .object({ name: z.string().trim().min(1).max(200), personIds: z.array(IdSchema).min(1).max(100) })
   .strict();
+export const UpdateTaskGroupMembersSchema = z
+  .object({
+    addPersonIds: z.array(IdSchema).max(100).default([]),
+    removePersonIds: z.array(IdSchema).max(100).default([]),
+  })
+  .strict()
+  .refine((change) => change.addPersonIds.length + change.removePersonIds.length > 0, {
+    message: 'Name at least one person to add or remove',
+  })
+  .refine((change) => !change.addPersonIds.some((id) => change.removePersonIds.includes(id)), {
+    message: 'A person cannot be added and removed at the same time',
+  });
+export const ActivateLifecycleTemplateSchema = z
+  .object({
+    /** Also retires older versions with the same code and switches their rules off. */
+    retireOlderVersions: z.boolean().default(false),
+  })
+  .strict();
+const AutomationConditionsSchema = z
+  .object({
+    employmentGroupId: IdSchema.optional(),
+    sourceSystem: z.string().max(100).optional(),
+    /** PERSON (default): joining or leaving the university. APPOINTMENT: every single appointment. */
+    scope: z.enum(['PERSON', 'APPOINTMENT']).optional(),
+    /** For PERSON: days between two appointments that still count as staying. Default 31. */
+    maxGapDays: z.number().int().min(0).max(365).optional(),
+  })
+  .strict();
 export const CreateLifecycleAutomationSchema = z
   .object({
     name: z.string().min(1).max(200),
@@ -93,26 +126,26 @@ export const CreateLifecycleAutomationSchema = z
     trigger: z.enum(['APPOINTMENT_START', 'APPOINTMENT_END', 'DATE']),
     triggerDate: DateSchema.nullable(),
     offsetDays: z.number().int().min(-365).max(365),
-    conditions: z
-      .object({
-        employmentGroupId: IdSchema.optional(),
-        sourceSystem: z.string().max(100).optional(),
-      })
-      .strict(),
+    conditions: AutomationConditionsSchema,
   })
   .strict()
   .refine((v) => (v.trigger === 'DATE') === (v.triggerDate !== null), {
     message: 'Only DATE triggers require a trigger date',
   });
+export const UpdateLifecycleAutomationSchema = z.object({ enabled: z.boolean() }).strict();
 
 export const LifecycleTemplateSchema = CreateLifecycleTemplateSchema.extend({
   id: IdSchema,
-  status: z.enum(['DRAFT', 'ACTIVE']),
+  /** Names of the people and groups the tasks name, by id. */
+  responsibleNames: z.record(z.string(), z.string()).optional(),
+  status: z.enum(['DRAFT', 'ACTIVE', 'RETIRED']),
   activatedAt: DateTimeSchema.nullable(),
   createdAt: DateTimeSchema,
 });
 export const TaskGroupSchema = CreateTaskGroupSchema.extend({
   id: IdSchema,
+  /** In the order of personIds. */
+  personNames: z.array(z.string()).optional(),
   createdAt: DateTimeSchema,
 });
 export const LifecycleAutomationSchema = z.object({
@@ -120,14 +153,16 @@ export const LifecycleAutomationSchema = z.object({
   name: z.string(),
   templateId: IdSchema,
   organizationUnitId: IdSchema,
+  templateTitle: z.string().optional(),
+  organizationUnitName: z.string().optional(),
   trigger: z.enum(['APPOINTMENT_START', 'APPOINTMENT_END', 'DATE']),
   triggerDate: DateSchema.nullable(),
   offsetDays: z.number().int(),
-  conditions: z.object({
-    employmentGroupId: IdSchema.optional(),
-    sourceSystem: z.string().optional(),
-  }),
+  conditions: AutomationConditionsSchema.strip(),
   enabled: z.boolean(),
+  /** Why the rule could not start a checklist, until a complete run succeeds. */
+  lastFailureCode: z.string().nullable(),
+  lastFailedAt: DateTimeSchema.nullable(),
   authorizedById: IdSchema,
   createdAt: DateTimeSchema,
 });
@@ -143,8 +178,11 @@ export const LifecycleInstanceSchema = CreateLifecycleInstanceSchema.extend({
     }),
     definition: LifecycleDefinitionSchema,
   }),
-  status: z.enum(['ACTIVE', 'COMPLETE']),
+  status: z.enum(['ACTIVE', 'COMPLETE', 'CANCELLED']),
   createdAt: DateTimeSchema,
+  personName: z.string().optional(),
+  tasksDone: z.number().int().optional(),
+  tasksTotal: z.number().int().optional(),
 });
 export const LifecycleTaskSchema = z.object({
   id: IdSchema,
@@ -154,6 +192,8 @@ export const LifecycleTaskSchema = z.object({
   description: z.string(),
   responsiblePersonId: IdSchema.nullable(),
   responsibleGroupId: IdSchema.nullable(),
+  /** The responsible person or group, by name. */
+  responsibleName: z.string().optional(),
   dependsOn: z.array(z.string()),
   blocking: z.boolean(),
   dueDate: DateSchema,
@@ -164,25 +204,44 @@ export const LifecycleTaskSchema = z.object({
 });
 export const LifecycleInstanceDetailSchema = LifecycleInstanceSchema.extend({
   tasks: z.array(LifecycleTaskSchema).max(100),
+  /** Responsible people who cannot open their task, because they lack the right to read tasks. */
+  responsibleWithoutAccess: z.array(IdSchema),
+  responsibleWithoutAccessNames: z.array(z.string()).optional(),
 });
 export const LifecycleTaskInboxItemSchema = LifecycleTaskSchema.extend({
   blockedBy: z.array(z.string()),
   personId: IdSchema,
   assignmentId: IdSchema,
+  personName: z.string().optional(),
+  /** Titles of the tasks in blockedBy. */
+  blockedByTitles: z.array(z.string()).optional(),
 });
 export const LifecycleTaskHistorySchema = z.object({
   id: IdSchema,
   taskId: IdSchema,
   actorId: IdSchema,
+  actorName: z.string().optional(),
   action: z.enum(['TASK_DONE', 'TASK_REOPENED']),
   reason: z.string(),
   createdAt: DateTimeSchema,
 });
+export const InboxQuerySchema = CursorQuerySchema.extend({
+  unread: z.enum(['true', 'false']).optional(),
+});
+/** What waits for the signed-in person, for the navigation. */
+export const InboxWaitingSchema = z.object({
+  requests: z.number().int().nonnegative(),
+  messages: z.number().int().nonnegative(),
+});
+export type InboxWaiting = z.infer<typeof InboxWaitingSchema>;
 export const InboxNotificationSchema = z.object({
   id: IdSchema,
-  resourceType: z.enum(['LifecycleTask', 'PersonnelDocument']),
+  /** Open sets: a page loaded before a new kind of message was added must still list it. */
+  resourceType: z.string(),
   resourceId: IdSchema,
-  messageCode: z.enum(['TASK_ASSIGNED', 'TASK_DUE', 'DOCUMENT_EXPIRING']),
+  messageCode: z.string(),
+  /** Title of the task or document it is about, or the unit of the roster. */
+  title: z.string().nullable().optional(),
   readAt: DateTimeSchema.nullable(),
   createdAt: DateTimeSchema,
 });
@@ -198,5 +257,4 @@ export const InboxNotificationPageSchema = page(InboxNotificationSchema);
 export type LifecycleTemplate = z.infer<typeof LifecycleTemplateSchema>;
 export type LifecycleInstance = z.infer<typeof LifecycleInstanceSchema>;
 export type LifecycleTask = z.infer<typeof LifecycleTaskSchema>;
-export type LifecycleTaskInboxItem = z.infer<typeof LifecycleTaskInboxItemSchema>;
 export type InboxNotification = z.infer<typeof InboxNotificationSchema>;

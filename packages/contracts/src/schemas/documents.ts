@@ -24,11 +24,26 @@ export const PersonnelDocumentSchema = CreatePersonnelDocumentSchema.extend({
   createdById: IdSchema,
   createdAt: DateTimeSchema,
   updatedAt: DateTimeSchema,
+  withdrawnAt: DateTimeSchema.nullable(),
+  withdrawnById: IdSchema.nullable(),
+  withdrawnReason: z.string().nullable(),
 });
-export const PersonnelDocumentDetailSchema = PersonnelDocumentSchema.extend({
+export const CorrectPersonnelDocumentSchema = CreatePersonnelDocumentSchema.pick({
+  title: true,
+  expiresAt: true,
+  retainUntil: true,
+}).extend({ expectedUpdatedAt: DateTimeSchema });
+export const WithdrawPersonnelDocumentSchema = z
+  .object({ reason: z.string().trim().min(1).max(1000) })
+  .strict();
+export const NamedPersonnelDocumentSchema = PersonnelDocumentSchema.extend({
+  personName: z.string(),
+  assignmentLabel: z.string(),
+});
+export const PersonnelDocumentDetailSchema = NamedPersonnelDocumentSchema.extend({
   latestVersion: z.number().int().nonnegative(),
 });
-export const PersonnelDocumentPageSchema = CursorPageSchema(PersonnelDocumentSchema);
+export const PersonnelDocumentPageSchema = CursorPageSchema(NamedPersonnelDocumentSchema);
 export const PersonnelDocumentVersionSchema = z.object({
   id: IdSchema,
   documentId: IdSchema,
@@ -42,6 +57,8 @@ export const PersonnelDocumentVersionSchema = z.object({
     .max(10 * 1024 * 1024),
   createdAt: DateTimeSchema,
   acknowledgedAt: DateTimeSchema.nullable(),
+  /** Acknowledgement by the person concerned; only sent to those who may manage the document. */
+  subjectAcknowledgedAt: DateTimeSchema.nullable().optional(),
 });
 export const PersonnelDocumentVersionPageSchema = CursorPageSchema(PersonnelDocumentVersionSchema);
 export const DocumentAcknowledgementSchema = z.object({
@@ -50,5 +67,6 @@ export const DocumentAcknowledgementSchema = z.object({
   actorId: IdSchema,
   acknowledgedAt: DateTimeSchema,
 });
-export type PersonnelDocument = z.infer<typeof PersonnelDocumentSchema>;
+export type NamedPersonnelDocument = z.infer<typeof NamedPersonnelDocumentSchema>;
+export type PersonnelDocumentDetail = z.infer<typeof PersonnelDocumentDetailSchema>;
 export type PersonnelDocumentVersion = z.infer<typeof PersonnelDocumentVersionSchema>;

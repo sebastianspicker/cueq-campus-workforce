@@ -1,0 +1,488 @@
+/* Week plan. Board = recorded time, chalk = now or your turn, hatching = absence not yet decided. */
+.cq-week {
+  display: grid;
+  gap: 1.5rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.cq-week > * {
+  min-width: 0;
+  margin: 0;
+}
+
+.cq-week-punch {
+  display: flex;
+  align-items: center;
+  gap: 1.25rem;
+}
+
+.cq-page-header .cq-week-punch p {
+  margin: 0;
+  font-size: 1rem;
+  text-align: right;
+}
+
+.cq-btn-punch {
+  padding: 0.875rem 1.875rem;
+  font-size: 1.3125rem;
+}
+
+.cq-week-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+/* Blocks, shared by the week and the day view */
+.cq-block {
+  position: absolute;
+  display: flex;
+  overflow: hidden;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline: 0.625rem;
+  border-radius: var(--cq-radius-block);
+  background: var(--cq-accent);
+  color: var(--cq-on-accent);
+  font-weight: 620;
+  gap: 0.625rem;
+  white-space: nowrap;
+}
+
+.cq-block-pause,
+.cq-block-gap {
+  justify-content: center;
+  padding-inline: 0;
+  background: none;
+  color: var(--cq-text-muted);
+  font-size: 0.875rem;
+  font-weight: 400;
+}
+
+.cq-block-other {
+  background: var(--cq-surface-subtle);
+  box-shadow: inset 0 0 0 1.5px var(--cq-accent);
+  color: var(--cq-text);
+}
+
+.cq-block-missing {
+  background: var(--cq-chalk);
+  color: var(--cq-on-chalk);
+}
+
+.cq-block-missing a {
+  color: inherit;
+}
+
+.cq-now {
+  position: absolute;
+  background: var(--cq-chalk);
+  box-shadow: 0 0 0 1px var(--cq-text);
+}
+
+.cq-day-note {
+  width: fit-content;
+  padding: 0.125rem 0.625rem;
+  background: var(--cq-surface);
+  box-shadow: inset 0 0 0 1.5px var(--cq-border-strong);
+  font-weight: 620;
+}
+
+/* From tablet width: one row per day */
+.cq-timetable {
+  --cq-name: 8.5rem;
+  --cq-sum: 7.5rem;
+
+  display: none;
+}
+
+.cq-timetable-axis {
+  position: relative;
+  height: 1.75rem;
+  margin-right: var(--cq-sum);
+  margin-left: var(--cq-name);
+  color: var(--cq-text-muted);
+  font-size: 0.9375rem;
+}
+
+.cq-timetable-axis span {
+  position: absolute;
+  transform: translateX(-50%);
+}
+
+.cq-timetable ol {
+  padding: 0;
+  border-bottom: 1px solid var(--cq-border);
+  margin: 0;
+  list-style: none;
+}
+
+.cq-timetable li {
+  display: grid;
+  min-height: 4.5rem;
+  border-top: 1px solid var(--cq-border);
+  grid-template-columns: var(--cq-name) minmax(0, 1fr) var(--cq-sum);
+}
+
+.cq-timetable li h2 {
+  padding: 0.75rem 0.75rem 0.75rem 0;
+  font-size: 1.0625rem;
+  font-weight: 650;
+}
+
+.cq-timetable small,
+.cq-day-view h2 small {
+  display: block;
+  color: var(--cq-text-muted);
+  font-size: 0.9375rem;
+  font-weight: 400;
+}
+
+.cq-timetable-lane {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-image: repeating-linear-gradient(
+    90deg,
+    var(--cq-border-soft) 0 1px,
+    transparent 1px var(--cq-hour)
+  );
+}
+
+.cq-timetable-lane > .cq-day-note {
+  z-index: 1;
+}
+
+.cq-timetable-lane:has(> .cq-day-note[data-open]) {
+  background-image: repeating-linear-gradient(
+    135deg,
+    transparent 0 7px,
+    var(--cq-border) 7px 8.5px
+  );
+}
+
+.cq-timetable .cq-block {
+  top: 0.75rem;
+  bottom: 0.75rem;
+}
+
+.cq-timetable-sum {
+  padding: 0.75rem 0 0.75rem 0.75rem;
+  font-weight: 650;
+  text-align: right;
+}
+
+.cq-timetable li[aria-current] {
+  min-height: 8rem;
+  border-top: 3px solid var(--cq-text);
+}
+
+.cq-timetable li[aria-current] + li {
+  border-top: 3px solid var(--cq-text);
+}
+
+.cq-timetable li[aria-current] h2 {
+  padding-top: 1.125rem;
+  font-size: 1.5rem;
+  font-weight: 720;
+  line-height: 1.15;
+}
+
+.cq-timetable li[aria-current] .cq-timetable-sum {
+  padding-top: 1.125rem;
+  font-size: 2.125rem;
+  font-weight: 720;
+  line-height: 1.05;
+}
+
+.cq-timetable li[aria-current] small {
+  margin-top: 0.375rem;
+}
+
+.cq-timetable .cq-now {
+  top: 0.375rem;
+  bottom: 0.375rem;
+  width: 4px;
+}
+
+/* Narrow screens: one day, upright */
+.cq-day-view {
+  display: grid;
+  gap: 1rem;
+}
+
+.cq-day-strip {
+  display: grid;
+  gap: 0.25rem;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+}
+
+.cq-day-strip button {
+  display: grid;
+  min-width: 0;
+  justify-items: center;
+  padding: 0.375rem 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--cq-text);
+  font-weight: 400;
+  line-height: 1.2;
+}
+
+.cq-day-strip button b {
+  font-size: 1.25rem;
+}
+
+.cq-day-strip button[data-due] {
+  background: var(--cq-chalk);
+  color: var(--cq-on-chalk);
+}
+
+.cq-day-strip button[aria-pressed='true'] {
+  border-color: var(--cq-text);
+}
+
+.cq-day-view h2 {
+  font-size: 2rem;
+  line-height: 1.15;
+}
+
+.cq-day-view h2 small {
+  margin-top: 0.25rem;
+  font-size: 1.0625rem;
+}
+
+.cq-day-lane {
+  position: relative;
+  height: 25rem;
+  border-left: 1px solid var(--cq-border);
+  margin: 0.5rem 0 0.75rem 2.25rem;
+}
+
+.cq-day-lane i {
+  position: absolute;
+  right: 0;
+  left: -2.25rem;
+  border-top: 1px solid var(--cq-border-soft);
+  color: var(--cq-text-muted);
+  font-size: 0.9375rem;
+  font-style: normal;
+  line-height: 1;
+}
+
+.cq-day-lane .cq-block {
+  right: 0;
+  left: 0.625rem;
+  align-items: flex-start;
+  justify-content: flex-start;
+  padding: 0.5rem 0.875rem;
+}
+
+.cq-day-lane .cq-block-gap,
+.cq-day-lane .cq-block-pause {
+  align-items: center;
+  padding-block: 0;
+}
+
+.cq-day-lane .cq-now {
+  right: 0;
+  left: -4px;
+  height: 4px;
+}
+
+/* Accounts and open items */
+.cq-week-foot {
+  display: grid;
+  gap: 2.5rem 4rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  padding-top: 1.25rem;
+}
+
+.cq-week-foot h2 {
+  margin-bottom: 0.5rem;
+}
+
+.cq-account-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.cq-account-table th,
+.cq-account-table td,
+.cq-open-list li {
+  padding-block: 0.8125rem;
+  border-top: 1px solid var(--cq-border);
+}
+
+.cq-account-table th {
+  font-weight: 400;
+  text-align: left;
+}
+
+.cq-account-table td {
+  font-size: 1.25rem;
+  font-weight: 680;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.cq-week-foot small {
+  display: block;
+  color: var(--cq-text-muted);
+  font-size: 0.9375rem;
+}
+
+.cq-open-list {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.cq-open-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+@media (width >= 48rem) {
+  .cq-timetable {
+    display: block;
+  }
+
+  .cq-day-view {
+    display: none;
+  }
+}
+
+@media (width < 48rem) {
+  /* The one action people open the app for stays in reach of the thumb. */
+  .cq-week-punch {
+    position: fixed;
+    z-index: 5;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    display: grid;
+    padding: 0.75rem var(--cq-gutter) max(0.75rem, env(safe-area-inset-bottom));
+    border-top: 1px solid var(--cq-border);
+    background: var(--cq-bg);
+    gap: 0.375rem;
+  }
+
+  .cq-page-header .cq-week-punch p {
+    text-align: center;
+  }
+
+  .cq-week {
+    padding-bottom: 7.5rem;
+  }
+
+  .cq-week-nav {
+    display: grid;
+    grid-template-columns: repeat(3, auto);
+  }
+
+  .cq-week-nav button {
+    padding-inline: 0.25rem;
+    font-size: 0.9375rem;
+    white-space: nowrap;
+  }
+}
+
+/* Team calendar: a month as one lane per person */
+.cq-month ul {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.cq-month-days,
+.cq-month-lane {
+  display: none;
+}
+
+.cq-month-rows > li {
+  padding-block: 0.875rem;
+  border-top: 1px solid var(--cq-border);
+}
+
+.cq-month-person small {
+  display: block;
+  color: var(--cq-text-muted);
+}
+
+@media (width > 60rem) {
+  .cq-month-days,
+  .cq-month-lane {
+    display: grid;
+    grid-template-columns: repeat(var(--cq-days), minmax(0, 1fr));
+  }
+
+  .cq-month-days {
+    margin-left: 19rem;
+  }
+
+  .cq-month-days span {
+    display: grid;
+    justify-items: center;
+    padding-bottom: 0.375rem;
+    line-height: 1.3;
+  }
+
+  .cq-month-days small {
+    color: var(--cq-text-muted);
+    font-size: 0.8125rem;
+  }
+
+  .cq-month-days b {
+    min-width: 1.75rem;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+  }
+
+  .cq-month-days b[data-today] {
+    background: var(--cq-chalk);
+    color: var(--cq-on-chalk);
+  }
+
+  .cq-month-rows > li {
+    display: grid;
+    padding-block: 0;
+    grid-template-columns: 19rem minmax(0, 1fr);
+  }
+
+  .cq-month-person {
+    padding: 0.875rem 1rem 0.875rem 0;
+  }
+
+  .cq-month-lane {
+    min-height: 3.5rem;
+  }
+
+  .cq-month-lane > i {
+    background: var(--cq-surface-subtle);
+    grid-row: 1;
+  }
+
+  .cq-month-lane > i[data-today] {
+    border-left: 4px solid var(--cq-chalk);
+    background: none;
+  }
+
+  .cq-month-lane > b {
+    align-self: center;
+    height: 1.75rem;
+    border-radius: var(--cq-radius-block);
+    margin-inline: 1px;
+    background: var(--cq-accent);
+    grid-row: 1;
+  }
+
+  .cq-month-lane > b[data-state='requested'] {
+    border: 2px dashed var(--cq-accent);
+    background: var(--cq-surface);
+  }
+}

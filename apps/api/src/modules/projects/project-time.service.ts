@@ -8,12 +8,13 @@ import {
 } from '@nestjs/common';
 import { AllocateProjectTimeSchema, ProjectTimeQuerySchema } from '@cueq/contracts';
 import { Prisma, TimeTypeCategory } from '@cueq/database';
+import { utcSql } from '../../application/authorization/current-staff.js';
 import { PrismaService } from '../../persistence/prisma.service.js';
 import { cursorPage, cursorSqlWhere, cursorWhere } from '../../persistence/queries/cursor-page.js';
 import { parseRequest } from '../../platform/http/validation/zod-validation.pipe.js';
 import {
   lockPersonWrites,
-  lockProjectWrites,
+  lockProjectWritesShared,
 } from '../../platform/transactions/transaction-lock.helper.js';
 import { AuditHelper } from '../audit/public.js';
 import { AssignmentHelper, CapabilityHelper } from '../people/public.js';
@@ -84,7 +85,7 @@ export class ProjectTimeService {
     const input = parseRequest(AllocateProjectTimeSchema, payload);
     return this.prisma.$transaction(async (tx) => {
       await lockPersonWrites(tx, [actorId]);
-      await lockProjectWrites(tx, input.projectId);
+      await lockProjectWritesShared(tx, input.projectId);
       await assertProjectScope(tx, actorId, 'projects.allocate', input.projectId);
       const project = await tx.project.findUnique({ where: { id: input.projectId } });
       if (!project) throw new BadRequestException('Project not found.');
@@ -183,7 +184,7 @@ export class ProjectTimeService {
         where: { id: allocationId, personId: actorId },
       });
       if (!allocation) throw new NotFoundException('Allocation not found.');
-      await lockProjectWrites(tx, allocation.projectId);
+      await lockProjectWritesShared(tx, allocation.projectId);
       await assertProjectScope(tx, actorId, 'projects.allocate', allocation.projectId);
       if (allocation.minutes === 0) return allocationDto(allocation);
       const released = await tx.projectTimeAllocation.update({
@@ -237,7 +238,7 @@ export class ProjectTimeService {
       JOIN time_types t ON t.id = b."timeTypeId"
       LEFT JOIN project_time_allocations a ON a."bookingId" = b.id
       WHERE b."personId" = ${actorId} AND b."assignmentId" = ${input.assignmentId}
-        AND b."endTime" IS NOT NULL AND b."endTime" <= CURRENT_TIMESTAMP
+        AND b."endTime" IS NOT NULL AND b."endTime" <= ${utcSql(new Date())}
         AND t.category NOT IN ('PAUSE', 'ON_CALL')
         AND ${sqlDatePredicate(input)}
         AND ${membershipPredicate(input.projectId)}

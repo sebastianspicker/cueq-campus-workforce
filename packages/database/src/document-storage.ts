@@ -48,7 +48,7 @@ async function readBoundedObject(handle: FileHandle): Promise<Buffer> {
 export class DocumentObjectStorage {
   private readonly root: string;
   private readonly keys: Map<string, Buffer>;
-  private readonly activeKeyId: string;
+  readonly activeKeyId: string;
 
   constructor(config: { root: string; keys: Record<string, string>; activeKeyId: string }) {
     if (
@@ -104,6 +104,16 @@ export class DocumentObjectStorage {
     if ((await realpath(this.root)) !== this.root) throw new Error('DOCUMENT_STORAGE_SYMLINK');
   }
 
+  /** A new file survives a power failure only once its directory entry is on disk too. */
+  private async syncRoot() {
+    const directory = await open(this.root, constants.O_RDONLY);
+    try {
+      await directory.sync();
+    } finally {
+      await directory.close();
+    }
+  }
+
   async write(
     content: Buffer,
     declaredType: string,
@@ -130,6 +140,7 @@ export class DocumentObjectStorage {
     } finally {
       await handle.close();
     }
+    await this.syncRoot();
     return {
       objectKey,
       keyId: this.activeKeyId,
@@ -169,12 +180,17 @@ export class DocumentObjectStorage {
     };
     const key = this.keys.get(header.keyId);
     if (!key || header.keyId !== manifest.keyId) throw new Error('DOCUMENT_DECRYPTION_KEY_MISSING');
-    const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(header.nonce, 'base64'), {
-      authTagLength: 16,
-    });
-    decipher.setAAD(Buffer.from(MAGIC + header.keyId));
-    decipher.setAuthTag(Buffer.from(header.tag, 'base64'));
-    const content = Buffer.concat([decipher.update(envelope.subarray(end + 1)), decipher.final()]);
+    let content: Buffer;
+    try {
+      const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(header.nonce, 'base64'), {
+        authTagLength: 16,
+      });
+      decipher.setAAD(Buffer.from(MAGIC + header.keyId));
+      decipher.setAuthTag(Buffer.from(header.tag, 'base64'));
+      content = Buffer.concat([decipher.update(envelope.subarray(end + 1)), decipher.final()]);
+    } catch {
+      throw new Error('DOCUMENT_TAG_MISMATCH');
+    }
     if (content.length !== manifest.sizeBytes || digest(content) !== manifest.checksum)
       throw new Error('DOCUMENT_CHECKSUM_MISMATCH');
     validateDocumentContent(content, manifest.mimeType);
@@ -216,6 +232,7 @@ export class DocumentObjectStorage {
         await target.close();
       }
     }
+    await destination.syncRoot();
     await destination.read(manifest);
   }
 

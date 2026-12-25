@@ -1,14 +1,11 @@
 'use client';
 
-/** On-call planning workspace with client-side UX guards backed by API authorization. */
-
-import { useTranslations } from 'next-intl';
-import { OnCallWorkspace } from './oncall-workspace';
-import { useOnCallWorkspace } from './use-oncall-workspace';
+/** On call: who is on duty when, what they were called out for, and the rest before a shift. */
+import { useOptionalSessionContext } from '../../../components/AppWorkspace';
+import { OnCall } from './oncall-screen';
 
 export default function OnCallPage() {
-  const t = useTranslations('pages.oncall');
-  const workspace = useOnCallWorkspace(t);
-
-  return <OnCallWorkspace t={t} workspace={workspace} />;
+  const profile = useOptionalSessionContext()?.profile;
+  // What is offered depends on the role, so nothing is loaded before it is known.
+  return profile ? <OnCall key={profile.id} profile={profile} /> : null;
 }

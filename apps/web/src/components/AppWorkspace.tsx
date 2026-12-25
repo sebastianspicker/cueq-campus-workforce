@@ -6,8 +6,16 @@ import { useMemo } from 'react';
 import { usePathname } from 'next/navigation';
 import { ScopedApiProvider, useApiContext } from '../platform/http/api-context';
 import { createAssignmentRequest } from '../platform/http/assignment-request';
-import { useAssignmentContext } from './workspace/use-assignment-context';
+import {
+  useAssignmentContext,
+  type AssignmentContextState,
+} from './workspace/use-assignment-context';
+import type { ApiRequest } from '../platform/http/api-client';
+import { useWaiting } from './workspace/use-waiting';
 import { ErrorBoundary } from './ErrorBoundary';
+import { SignInNotice } from './workspace/SignInNotice';
+import { AssignmentGate } from './workspace/AssignmentGate';
+import { needsAssignment } from './workspace/assignment-selection';
 import {
   SessionContext,
   useCurrentSession,
@@ -15,11 +23,10 @@ import {
   useSessionContext,
   WorkspaceChrome,
   type AppWorkspaceProps,
-  type CueqRole,
   type SessionState,
 } from './workspace';
 
-export type { CueqRole, SessionState, AppWorkspaceProps };
+export type { SessionState, AppWorkspaceProps };
 export { useSessionContext, useOptionalSessionContext };
 
 export function AppWorkspace({ children, locale, altLocale, messages }: AppWorkspaceProps) {
@@ -30,26 +37,35 @@ export function AppWorkspace({ children, locale, altLocale, messages }: AppWorks
     connectionKey,
   );
 
+  const onSettings = pathname === `/${locale}/settings`;
   const identity = `${connectionKey}|${profile?.id ?? ''}`;
-  const assignment = useAssignmentContext(
-    apiRequest,
-    identity,
-    phase === 'ready' && profile !== null,
-  );
+  const assignment = useAssignmentContext(apiRequest, identity, profile !== null);
+  const { waiting, request } = useWaiting(apiRequest, profile?.id ?? null, pathname);
   const scopedRequest = useMemo(
     () =>
       createAssignmentRequest(
-        apiRequest,
+        request,
         assignment.selectedId,
         profile?.id ?? null,
         messages.assignmentRequired,
       ),
-    [apiRequest, assignment.selectedId, profile?.id, messages.assignmentRequired],
+    [request, assignment.selectedId, profile?.id, messages.assignmentRequired],
   );
 
+  const assignmentLabel =
+    assignment.items.length > 1
+      ? (assignment.items.find(({ id }) => id === assignment.selectedId)?.label ?? null)
+      : null;
   const session = useMemo<SessionState>(
-    () => ({ phase, profile, lastSuccessfulAt, refresh, assignmentId: assignment.selectedId }),
-    [lastSuccessfulAt, phase, profile, refresh, assignment.selectedId],
+    () => ({
+      phase,
+      profile,
+      lastSuccessfulAt,
+      refresh,
+      assignmentId: assignment.selectedId,
+      assignmentLabel,
+    }),
+    [lastSuccessfulAt, phase, profile, refresh, assignment.selectedId, assignmentLabel],
   );
 
   return (
@@ -64,22 +80,47 @@ export function AppWorkspace({ children, locale, altLocale, messages }: AppWorks
         messages={messages}
         phase={phase}
         profile={profile}
-        lastSuccessfulAt={lastSuccessfulAt}
         refresh={refresh}
         assignment={assignment}
+        waiting={waiting}
       >
         <ErrorBoundary
-          key={
-            pathname === `/${locale}/settings`
-              ? 'settings'
-              : `${identity}|${assignment.selectedId ?? ''}`
-          }
+          key={onSettings ? 'settings' : `${identity}|${assignment.selectedId ?? ''}`}
           fallbackTitle={messages.errorTitle}
           fallbackAction={messages.errorRetry}
         >
-          <ScopedApiProvider apiRequest={scopedRequest}>{children}</ScopedApiProvider>
+          <PageContent
+            {...{ locale, pathname, messages, phase, profile, refresh, assignment }}
+            apiRequest={scopedRequest}
+          >
+            {children}
+          </PageContent>
         </ErrorBoundary>
       </WorkspaceChrome>
     </SessionContext.Provider>
   );
+}
+
+/** The page itself, or what has to happen before it can be shown. */
+function PageContent({
+  locale,
+  pathname,
+  messages,
+  phase,
+  profile,
+  refresh,
+  assignment,
+  apiRequest,
+  children,
+}: Pick<AppWorkspaceProps, 'locale' | 'messages' | 'children'> &
+  Pick<SessionState, 'phase' | 'profile' | 'refresh'> & {
+    pathname: string;
+    assignment: AssignmentContextState;
+    apiRequest: ApiRequest;
+  }) {
+  if (!profile && pathname !== `/${locale}/settings`)
+    return <SignInNotice phase={phase} locale={locale} messages={messages} retry={refresh} />;
+  if (profile && !assignment.selectedId && needsAssignment(pathname, locale, profile.role))
+    return <AssignmentGate context={assignment} messages={messages} />;
+  return <ScopedApiProvider apiRequest={apiRequest}>{children}</ScopedApiProvider>;
 }

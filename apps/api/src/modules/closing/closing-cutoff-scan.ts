@@ -22,6 +22,7 @@ export async function scanOpenClosingPeriods(
     const periods = await prisma.closingPeriod.findMany({
       where: {
         status: ClosingStatus.OPEN,
+        reopenedAt: null,
         ...(cursor
           ? {
               OR: [

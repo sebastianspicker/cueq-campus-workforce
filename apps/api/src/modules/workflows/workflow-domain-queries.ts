@@ -1,8 +1,15 @@
+import { ForbiddenException } from '@nestjs/common';
 import type { WorkflowType } from '@cueq/database';
-import { WorkflowInboxQuerySchema, WorkflowTypeSchema } from '@cueq/contracts';
+import {
+  WorkflowDelegationCandidateQuerySchema,
+  WorkflowInboxQuerySchema,
+  WorkflowTypeSchema,
+} from '@cueq/contracts';
 import type { AuthenticatedIdentity } from '../../platform/auth/auth.types.js';
+import { parseRequest } from '../../platform/http/validation/zod-validation.pipe.js';
 import { assertHrLikeRole, type AssignmentHelper, type PersonHelper } from '../people/public.js';
 import type { WorkflowRuntimeService } from './workflow-runtime.service.js';
+import { delegationOwner } from './workflow-action-visibility.js';
 
 export type WorkflowDomainCollaborators = {
   personHelper: PersonHelper;
@@ -17,7 +24,7 @@ export async function workflowInboxQuery(
 ): Promise<unknown> {
   const { personHelper, assignmentHelper, workflowRuntimeService: runtime } = collaborators;
   const person = await personHelper.personForUser(user);
-  const parsed = WorkflowInboxQuerySchema.parse(query ?? {});
+  const parsed = parseRequest(WorkflowInboxQuerySchema, query);
   const actorAssignment = await assignmentHelper.resolveInterval(
     person.id,
     new Date(),
@@ -64,7 +71,7 @@ export function workflowPolicyQuery(
   type: string,
 ): Promise<unknown> {
   assertHrLikeRole(user);
-  return runtime.getPolicy(WorkflowTypeSchema.parse(type) as WorkflowType);
+  return runtime.getPolicy(parseRequest(WorkflowTypeSchema, type) as WorkflowType);
 }
 
 export function workflowPolicyHistoryQuery(
@@ -73,17 +80,38 @@ export function workflowPolicyHistoryQuery(
   type: string,
 ): Promise<unknown> {
   assertHrLikeRole(user);
-  return runtime.listPolicyHistory(WorkflowTypeSchema.parse(type) as WorkflowType);
+  return runtime.listPolicyHistory(parseRequest(WorkflowTypeSchema, type) as WorkflowType);
 }
 
-export function workflowDelegationsQuery(
-  { workflowRuntimeService: runtime }: WorkflowDomainCollaborators,
+export async function workflowDelegationsQuery(
+  { personHelper, workflowRuntimeService: runtime }: WorkflowDomainCollaborators,
   user: AuthenticatedIdentity,
   query: { delegatorId?: string; workflowType?: string },
 ): Promise<unknown> {
-  assertHrLikeRole(user);
+  const person = await personHelper.personForUser(user);
+  const ownerId = delegationOwner(user, person.id);
+  if (ownerId && query.delegatorId && query.delegatorId !== ownerId) {
+    throw new ForbiddenException('You can only list your own substitutes.');
+  }
   const workflowType = query.workflowType
-    ? (WorkflowTypeSchema.parse(query.workflowType) as WorkflowType)
+    ? (parseRequest(WorkflowTypeSchema, query.workflowType) as WorkflowType)
     : undefined;
-  return runtime.listDelegations({ delegatorId: query.delegatorId, workflowType });
+  return runtime.listDelegations({ delegatorId: ownerId ?? query.delegatorId, workflowType });
+}
+
+export async function delegationCandidatesQuery(
+  { personHelper, workflowRuntimeService: runtime }: WorkflowDomainCollaborators,
+  user: AuthenticatedIdentity,
+  query: unknown,
+): Promise<unknown> {
+  const person = await personHelper.personForUser(user);
+  const ownerId = delegationOwner(user, person.id);
+  const parsed = parseRequest(WorkflowDelegationCandidateQuerySchema, query);
+  if (ownerId && parsed.delegatorId !== ownerId) {
+    throw new ForbiddenException('You can only name substitutes for your own requests.');
+  }
+  return runtime.listDelegationCandidates({
+    delegatorId: parsed.delegatorId,
+    workflowType: parsed.workflowType as WorkflowType | undefined,
+  });
 }

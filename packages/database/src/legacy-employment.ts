@@ -2,10 +2,9 @@
 import { Prisma } from '@prisma/client';
 
 export class EmploymentImportConflict extends Error {
-  constructor(message?: string) {
+  constructor(readonly personIds: string[]) {
     super(
-      message ??
-        'Legacy HR import changes effective appointment configuration. Reconcile an explicit dated term before retrying.',
+      `A new legacy appointment would change a locked closing population for person ids ${personIds.join(', ')}.`,
     );
     this.name = 'EmploymentImportConflict';
   }
@@ -13,6 +12,9 @@ export class EmploymentImportConflict extends Error {
 
 /** Called after identity/supervisor writes, within the same locked transaction. */
 export async function reconcileLegacyEmployment(tx: Prisma.TransactionClient, personIds: string[]) {
+  // Columns hold UTC without a zone. Prisma binds a Date as timestamptz, so convert it to UTC here:
+  // the database clock, or the bare parameter, would follow the session's time zone.
+  const now = Prisma.sql`(${new Date()}::timestamptz AT TIME ZONE 'UTC')`;
   for (let offset = 0; offset < personIds.length; offset += 500) {
     const ids = personIds.slice(offset, offset + 500);
     if (!ids.length) continue;
@@ -25,17 +27,14 @@ export async function reconcileLegacyEmployment(tx: Prisma.TransactionClient, pe
             AND (c."organizationUnitId" IS NULL OR c."organizationUnitId" = p."organizationUnitId")
             AND (p."employmentStartDate" IS NULL OR p."employmentStartDate" <= c."periodEnd")
             AND (p."employmentEndDate" IS NULL OR p."employmentEndDate" + INTERVAL '1 day' > c."periodStart"))
-      LIMIT 1
     `);
     if (closedPopulation.length)
-      throw new EmploymentImportConflict(
-        'A new legacy appointment would change a locked closing population. Reconcile explicit employment dates before importing.',
-      );
+      throw new EmploymentImportConflict(closedPopulation.map((person) => person.id));
     // No synthetic dates or employment values: preserve nullable legacy metadata.
     await tx.$executeRaw(Prisma.sql`
       INSERT INTO employment_assignments (id, "personId", "sourceSystem", "externalAppointmentId", label, legacy, "employmentStartDate", "employmentEndDate", "createdAt", "updatedAt")
       SELECT 'c' || substr(md5('cueq:assignment:' || p.id), 1, 24), p.id, 'legacy-hr', p.id,
-        'Legacy appointment', TRUE, p."employmentStartDate", p."employmentEndDate", p."createdAt", CURRENT_TIMESTAMP
+        'Legacy appointment', TRUE, p."employmentStartDate", p."employmentEndDate", p."createdAt", ${now}
       FROM persons p WHERE p.id IN (${Prisma.join(ids)})
       AND NOT EXISTS (SELECT 1 FROM employment_assignments a WHERE a."personId" = p.id)
       ON CONFLICT (id) DO NOTHING
@@ -49,20 +48,5 @@ export async function reconcileLegacyEmployment(tx: Prisma.TransactionClient, pe
       WHERE p.id IN (${Prisma.join(ids)}) AND NOT EXISTS (SELECT 1 FROM employment_terms t WHERE t."assignmentId" = a.id)
       ON CONFLICT (id) DO NOTHING
     `);
-    const conflicts = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
-      SELECT p.id FROM persons p JOIN employment_assignments a ON a."personId" = p.id AND a.legacy = TRUE
-      JOIN employment_terms t ON t."assignmentId" = a.id
-      LEFT JOIN work_time_models m ON m.id = p."workTimeModelId"
-      WHERE p.id IN (${Prisma.join(ids)})
-        AND (t."effectiveFrom" IS NULL OR t."effectiveFrom" <= CURRENT_TIMESTAMP)
-        AND (t."effectiveTo" IS NULL OR t."effectiveTo" > CURRENT_TIMESTAMP)
-        AND (t."organizationUnitId" IS DISTINCT FROM p."organizationUnitId"
-          OR t."supervisorId" IS DISTINCT FROM p."supervisorId"
-          OR t."workTimeModelId" IS DISTINCT FROM p."workTimeModelId"
-          OR t."weeklyHours" IS DISTINCT FROM m."weeklyHours"
-          OR t."dailyTargetHours" IS DISTINCT FROM m."dailyTargetHours")
-      LIMIT 1
-    `);
-    if (conflicts.length) throw new EmploymentImportConflict();
   }
 }

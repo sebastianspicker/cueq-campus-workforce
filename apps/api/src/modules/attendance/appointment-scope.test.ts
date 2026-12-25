@@ -49,12 +49,34 @@ describe('attendance appointment scope', () => {
         personId: ids.actor,
         assignmentId: ids.assignment,
         timeTypeId: ids.timeType,
-        startTime: '2026-09-08T08:00:00.000Z',
-        endTime: '2026-09-08T09:00:00.000Z',
+        startTime: new Date().toISOString(),
         source: 'WEB',
       }),
     ).rejects.toBe(error);
     expect(closing.assertClosingPeriodUnlockedForRange).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a finished booking', { endTime: new Date().toISOString() }, 60 * 60_000],
+    ['an earlier start', {}, 60 * 60_000],
+    ['a later start', {}, -60 * 60_000],
+  ])('sends %s of one’s own through a request', async (_name, extra, ago) => {
+    const resolveInterval = vi.fn();
+    const bookingService = service({
+      prisma: {},
+      assignments: { resolveInterval },
+      closing: {},
+    });
+    await expect(
+      bookingService.createBooking({} as never, {
+        personId: ids.actor,
+        timeTypeId: ids.timeType,
+        startTime: new Date(Date.now() - ago).toISOString(),
+        source: 'WEB',
+        ...extra,
+      }),
+    ).rejects.toMatchObject({ response: { code: 'BOOKING_NEEDS_REQUEST' } });
+    expect(resolveInterval).not.toHaveBeenCalled();
   });
 
   it('keeps booking overlap checks person-wide across appointments', async () => {

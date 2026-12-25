@@ -1,161 +1,245 @@
-import { BadRequestException } from '@nestjs/common';
+import { ConflictException } from '@nestjs/common';
 import { Role, type Prisma } from '@cueq/database';
 import { describe, expect, it, vi } from 'vitest';
 import { reconcileHrImportRows } from './hr-import-reconciliation.helper.js';
-import type { ValidatedHrImportRow } from './hr-import-validation.js';
+import { validateHrImportRows, type ParsedHrImportRow } from './hr-import-validation.js';
 
-function rows(count: number): ValidatedHrImportRow[] {
-  return Array.from({ length: count }, (_, index) => ({
-    externalId: `person-${index}`,
-    firstName: 'Test',
-    lastName: String(index),
-    email: `person-${index}@example.test`,
-    role: Role.EMPLOYEE,
-    organizationUnit: 'Test Unit',
-    workTimeModel: 'Test Model',
-    weeklyHours: '40',
-    dailyTargetHours: '8',
-    supervisorExternalId: index === 0 ? undefined : 'person-0',
-    parsedRole: Role.EMPLOYEE,
-    parsedWeeklyHours: 40,
-    parsedDailyTargetHours: 8,
-    organizationUnitId: 'ou_test',
-    workTimeModelId: 'wtm_test',
-    parsedEmploymentStartDate: null,
-    parsedEmploymentEndDate: null,
-  }));
+const cuid = (n: number) => `c${String(n).padStart(24, '0')}`;
+
+const row = (index: number, over: Partial<ParsedHrImportRow> = {}): ParsedHrImportRow => ({
+  externalId: `person-${index}`,
+  firstName: 'Test',
+  lastName: String(index),
+  email: `person-${index}@example.test`,
+  ...over,
+});
+
+const stored = (index: number) => ({
+  id: `id-${index}`,
+  externalId: `person-${index}`,
+  email: `person-${index}@example.test`,
+  firstName: 'Test',
+  lastName: String(index),
+  role: Role.EMPLOYEE,
+  employmentStartDate: null,
+  employmentEndDate: null,
+  organizationUnitId: cuid(1),
+  supervisorId: null,
+  workTimeModelId: cuid(2),
+  personnelFields: [],
+  employmentAssignments: [
+    {
+      id: `appointment-${index}`,
+      employmentStartDate: null,
+      employmentEndDate: null,
+      terms: [
+        {
+          id: `term-${index}`,
+          effectiveFrom: null,
+          effectiveTo: null,
+          organizationUnitId: cuid(1),
+          supervisorId: null,
+          workTimeModelId: cuid(2),
+          weeklyHours: 40,
+          dailyTargetHours: 8,
+          workingDays: [1, 2, 3, 4, 5],
+          employmentGroupId: cuid(3),
+          holidayCalendarId: cuid(4),
+          recordsTime: true,
+          policyReferences: {},
+        },
+      ],
+    },
+  ],
+});
+
+type Sql = { strings?: string[]; values?: unknown[] } & readonly unknown[];
+const text = (query: Sql) => (query.strings ?? (query as unknown as string[])).join('?');
+
+function setup(people: object[] = []) {
+  const statements: string[] = [];
+  const locked: unknown[] = [];
+  const tx = {
+    person: {
+      findMany: vi.fn().mockResolvedValueOnce(people).mockResolvedValue([]),
+      createManyAndReturn: vi.fn(async ({ data }: { data: Array<{ externalId: string }> }) =>
+        data.map((person) => ({ id: `id-${person.externalId}`, ...person })),
+      ),
+      updateMany: vi.fn(),
+    },
+    organizationUnit: {
+      findMany: vi.fn(async () => [{ id: cuid(1), name: 'Unit' }]),
+      createManyAndReturn: vi.fn(async ({ data }: { data: Array<{ name: string }> }) =>
+        data.map(({ name }, index) => ({ id: cuid(10 + index), name })),
+      ),
+    },
+    workTimeModel: {
+      findMany: vi.fn(async () => [
+        { id: cuid(2), name: 'Model', weeklyHours: 40, dailyTargetHours: 8 },
+      ]),
+      createManyAndReturn: vi.fn(async ({ data }: { data: Array<{ name: string }> }) =>
+        data.map((model, index) => ({ id: cuid(20 + index), ...model })),
+      ),
+      update: vi.fn(),
+    },
+    closingPeriod: { findMany: vi.fn(async () => []) },
+    $executeRaw: vi.fn(async (query: Sql) => {
+      statements.push(text(query));
+      return 1;
+    }),
+    $queryRaw: vi.fn(async (query: Sql, ...values: unknown[]) => {
+      if (text(query).includes('unnest')) locked.push(values[0]);
+      return text(query).includes('pg_try') ? [{ acquired: true }] : [];
+    }),
+  };
+  const dependencies = {
+    employment: {
+      prepareTerm: vi.fn(async () => null),
+      writeTerm: vi.fn(async () => ({ review: [] })),
+      endAppointment: vi.fn(),
+    },
+    auditHelper: { appendAuditMany: vi.fn() },
+  };
+  const run = (...input: ParsedHrImportRow[]) =>
+    reconcileHrImportRows(
+      tx as unknown as Prisma.TransactionClient,
+      dependencies as never,
+      validateHrImportRows(input).rows,
+      new Set(input.map((entry) => entry.externalId)),
+    );
+  const audits = () =>
+    dependencies.auditHelper.appendAuditMany.mock.calls[0]![0] as Array<Record<string, unknown>>;
+  return { tx, dependencies, statements, locked, run, audits };
 }
 
-describe('API HR import reconciliation batching', () => {
-  it('writes 1,001 new people and supervisor links in batches of at most 500', async () => {
-    const createBatchSizes: number[] = [];
-    const createdPeople: Array<Record<string, unknown>> = [];
-    const executeRaw = vi.fn(async () => 1);
-    const transaction = {
-      person: {
-        findMany: vi.fn(async () => []),
-        createManyAndReturn: vi.fn(async ({ data }: { data: Array<{ externalId: string }> }) => {
-          createBatchSizes.push(data.length);
-          createdPeople.push(...data);
-          return data.map((person) => ({ id: `id-${person.externalId}`, ...person }));
-        }),
-      },
-      $executeRaw: executeRaw,
-      $queryRaw: vi.fn(async (query: { strings?: readonly string[] }) =>
-        (Array.isArray(query) ? query.join('') : query.strings?.join(''))?.includes(
-          'pg_try_advisory_xact_lock',
-        )
-          ? [{ acquired: true }]
-          : [],
-      ),
-    } as unknown as Prisma.TransactionClient;
+describe('HR import reconciliation', () => {
+  it('creates 1,001 new people in batches of at most 500 with cuid unit and model ids', async () => {
+    const { tx, run, statements } = setup();
 
-    const inputRows = rows(1_001);
-    inputRows[0]!.employmentStartDate = '2026-09-08';
-    inputRows[0]!.parsedEmploymentStartDate = new Date('2026-09-08T00:00:00.000Z');
-    await expect(reconcileHrImportRows(transaction, inputRows)).resolves.toMatchObject({
-      createdRows: 1_001,
-      updatedRows: 0,
+    await expect(
+      run(...Array.from({ length: 1_001 }, (_, index) => row(index))),
+    ).resolves.toMatchObject({ createdRows: 1_001, updatedRows: 0, skippedRows: 0 });
+
+    const batches = tx.person.createManyAndReturn.mock.calls.map(([args]) => args.data);
+    expect(batches.map((batch) => batch.length)).toEqual([500, 500, 1]);
+    expect(batches[0]![0]).toMatchObject({
+      organizationUnitId: cuid(10),
+      workTimeModelId: cuid(20),
+    });
+    expect(statements.some((sql) => sql.includes('"supervisorId" = data'))).toBe(false);
+  });
+
+  it('writes stated hours to the appointment and leaves the shared model alone', async () => {
+    const { run, statements, tx } = setup();
+
+    await run(row(1, { workTimeModel: 'Model', weeklyHours: '20', dailyTargetHours: '4' }), row(2));
+
+    expect(tx.workTimeModel.update).not.toHaveBeenCalled();
+    const hours = statements.filter((sql) => sql.includes('UPDATE employment_terms'));
+    expect(hours).toHaveLength(1);
+  });
+
+  it('neither locks nor writes a person whose row changes nothing', async () => {
+    const { run, locked, statements, audits } = setup([stored(1), stored(2)]);
+
+    await expect(run(row(1), row(2, { lastName: 'Married' }))).resolves.toMatchObject({
+      updatedRows: 1,
+      unchangedRows: 1,
     });
 
-    expect(createBatchSizes).toEqual([500, 500, 1]);
-    expect(executeRaw).toHaveBeenCalledTimes(11);
-    expect(transaction.person.findMany).toHaveBeenCalledTimes(1);
-    expect(createdPeople[0]).toMatchObject({
-      employmentStartDate: new Date('2026-09-08T00:00:00.000Z'),
-      employmentEndDate: null,
+    expect(locked).toEqual([['cueq:person-write:id-2']]);
+    expect(statements.filter((sql) => sql.includes('"supervisorId" = data'))).toEqual([]);
+    expect(audits()).toEqual([
+      expect.objectContaining({
+        action: 'HR_MASTER_PERSON_UPDATED',
+        entityId: 'id-2',
+        before: { lastName: '2' },
+        after: { lastName: 'Married' },
+      }),
+    ]);
+  });
+
+  it('records old and new role of a changed person', async () => {
+    const { run, audits } = setup([stored(1)]);
+
+    await run(row(1, { role: 'TEAM_LEAD' }));
+
+    expect(audits()[0]).toMatchObject({
+      before: { role: 'EMPLOYEE' },
+      after: { role: 'TEAM_LEAD' },
     });
   });
 
-  it('rejects a provided date that would rewrite existing employment history', async () => {
-    const input = rows(1);
-    input[0]!.employmentStartDate = '2026-09-08';
-    input[0]!.parsedEmploymentStartDate = new Date('2026-09-08T00:00:00.000Z');
-    const transaction = {
-      person: {
-        findMany: vi.fn().mockResolvedValue([
-          {
-            id: 'person-id',
-            externalId: 'person-0',
-            email: 'person-0@example.test',
-            employmentStartDate: new Date('2026-09-07T00:00:00.000Z'),
-            employmentEndDate: null,
-          },
-        ]),
-      },
-      $queryRaw: vi.fn().mockResolvedValue([{ acquired: true }]),
-      $executeRaw: vi.fn(),
-    } as unknown as Prisma.TransactionClient;
-
-    await expect(reconcileHrImportRows(transaction, input)).rejects.toBeInstanceOf(
-      BadRequestException,
+  it('appends a dated term through the people module and reports a refused one', async () => {
+    const { run, dependencies, statements, audits } = setup([stored(1), stored(2)]);
+    dependencies.employment.writeTerm.mockRejectedValueOnce(
+      new ConflictException({ code: 'TERM_CONFLICTS', message: 'Records cross the start.' }),
     );
-    expect(transaction.$executeRaw).not.toHaveBeenCalled();
+    const change = { weeklyHours: '20', changeDate: '2099-01-01' };
+
+    const result = await run(row(1, change), row(2, change), row(3));
+
+    expect(result).toMatchObject({
+      createdRows: 1,
+      updatedRows: 1,
+      skippedRows: 1,
+      termsAppended: ['person-2'],
+      issues: [expect.objectContaining({ externalId: 'person-1', code: 'TERM_CONFLICTS' })],
+    });
+    expect(statements.filter((sql) => sql.includes('SAVEPOINT'))).toEqual([
+      'SAVEPOINT hr_import_person',
+      'ROLLBACK TO SAVEPOINT hr_import_person',
+      'SAVEPOINT hr_import_person',
+      'RELEASE SAVEPOINT hr_import_person',
+    ]);
+    expect(audits().map((entry) => entry.entityId)).toEqual(['id-person-3', 'id-2']);
+  });
+
+  it('lists staff missing from the feed and supervisors who may not approve', async () => {
+    const { tx, run } = setup();
+    tx.person.findMany
+      .mockReset()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ externalId: 'gone' }, { externalId: 'person-0' }]);
+
+    await expect(run(row(0), row(1, { supervisorExternalId: 'person-0' }))).resolves.toMatchObject({
+      missingFromFeed: { count: 1, externalIds: ['gone'] },
+      supervisorsWithoutApprovalRole: ['person-0'],
+    });
   });
 });
 
-describe('API HR import identity and unspecified fields', () => {
-  function existingTransaction(people: object[]) {
-    return {
-      person: { findMany: vi.fn().mockResolvedValue(people) },
-      $queryRaw: vi.fn().mockResolvedValue([{ acquired: true }]),
-      $executeRaw: vi.fn().mockResolvedValue(1),
-    } as unknown as Prisma.TransactionClient;
-  }
-  const stored = (externalId: string | null, email: string) => ({
-    id: `id-${email}`,
-    externalId,
-    email,
-    employmentStartDate: null,
-    employmentEndDate: null,
-  });
+describe('HR import reconciliation: roles and approval routing', () => {
+  const changes = () => [
+    row(1, { role: 'TEAM_LEAD', weeklyHours: '40' }),
+    row(2, { supervisorExternalId: 'person-1', changeDate: '2099-01-01' }),
+  ];
 
-  it('keeps stored role, unit and model when the columns are absent', async () => {
-    const [row] = rows(1);
-    delete row!.role;
-    delete row!.organizationUnit;
-    delete row!.workTimeModel;
-    const transaction = existingTransaction([stored('person-0', 'person-0@example.test')]);
+  it('writes a changed role before any new term is routed', async () => {
+    const { tx, dependencies, run } = setup([stored(1), stored(2)]);
 
-    // The legacy employment step needs real tables; the writes under test happen before it.
-    await reconcileHrImportRows(transaction, [row!]).catch(() => undefined);
+    await run(...changes());
 
-    const calls = vi.mocked(transaction.$executeRaw).mock.calls as unknown as Array<
-      [{ strings: string[]; values: unknown[] }]
-    >;
-    const update = calls.find(([query]) => query.strings.join('').includes('UPDATE "persons"'))![0];
-    expect(update.strings.join('')).toContain(`COALESCE(data.role::"Role", person."role")`);
-    expect(update.values.slice(5, 8)).toEqual([null, null, null]);
-    // No unit/model rows are upserted for an existing person that names none.
-    expect(
-      calls.filter(([query]) => /organization_units|work_time_models/.test(query.strings.join(''))),
-    ).toEqual([]);
-  });
-
-  it('does not reset a named model when the hours columns are absent', async () => {
-    const [row] = rows(1);
-    delete row!.weeklyHours;
-    delete row!.dailyTargetHours;
-    const transaction = existingTransaction([stored('person-0', 'person-0@example.test')]);
-
-    await reconcileHrImportRows(transaction, [row!]).catch(() => undefined);
-
-    const calls = vi.mocked(transaction.$executeRaw).mock.calls as unknown as Array<
-      [{ strings: string[]; values: unknown[] }]
-    >;
-    const modelWrites = calls
-      .map(([query]) => query.strings.join(''))
-      .filter((sql) => sql.includes('work_time_models'));
-    expect(modelWrites).toHaveLength(1);
-    expect(modelWrites[0]).toContain('DO NOTHING');
-  });
-
-  it('rejects an email held by a person with another externalId', async () => {
-    const transaction = existingTransaction([stored('leaver', 'person-0@example.test')]);
-
-    await expect(reconcileHrImportRows(transaction, rows(1))).rejects.toThrow(
-      /belongs to another externalId/,
+    expect(tx.person.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ['id-1'] } },
+      data: { role: Role.TEAM_LEAD },
+    });
+    expect(tx.person.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
+      dependencies.employment.prepareTerm.mock.invocationCallOrder[0]!,
     );
-    expect(transaction.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it('takes the role back from a row that the appointment rules refuse', async () => {
+    const { tx, dependencies, run } = setup([stored(1), stored(2)]);
+    dependencies.employment.prepareTerm.mockRejectedValue(
+      new ConflictException({ code: 'TERM_CONFLICTS', message: 'Refused.' }),
+    );
+
+    await run(row(1, { role: 'TEAM_LEAD', weeklyHours: '30', changeDate: '2099-01-01' }), row(2));
+
+    expect(tx.person.updateMany.mock.calls.map(([args]) => args.data)).toEqual([
+      { role: Role.TEAM_LEAD },
+      { role: Role.EMPLOYEE },
+    ]);
   });
 });

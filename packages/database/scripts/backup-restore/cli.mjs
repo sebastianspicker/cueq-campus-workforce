@@ -1,7 +1,8 @@
 /** Injectable CLI lifecycle for backup/restore verification. */
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { promisify } from 'node:util';
 import { PrismaClient } from '@prisma/client';
 import { runBackupRestoreVerification } from './run.mjs';
 
@@ -16,6 +17,7 @@ export async function main({
   emitJsonOnly: configuredEmitJsonOnly = process.argv.includes('--json'),
   PrismaClientClass = PrismaClient,
   execFileSync: executeFile = execFileSync,
+  execFile: executeFileAsync = promisify(execFile),
   mkdtemp: makeTempDirectory = mkdtemp,
   rm: removePath = rm,
   randomUUID: createUuid = randomUUID,
@@ -27,6 +29,7 @@ export async function main({
     emitJsonOnly: configuredEmitJsonOnly,
     PrismaClientClass,
     execFileSync: executeFile,
+    execFile: executeFileAsync,
     mkdtemp: makeTempDirectory,
     rm: removePath,
     randomUUID: createUuid,

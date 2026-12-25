@@ -17,6 +17,8 @@ type OutboxListEvent = {
   lastError: string | null;
   processedAt: Date | null;
   createdAt: Date;
+  /** At most the newest failed one. */
+  deliveries: Array<{ error: string | null; endpoint: { name: string } }>;
 };
 
 type WebhookDeliveryListRecord = {
@@ -33,7 +35,7 @@ type WebhookDeliveryListRecord = {
 };
 
 export function mapOutboxEvents(events: OutboxListEvent[]) {
-  return events.map((event) => ({
+  return events.map(({ deliveries: [failure], ...event }) => ({
     id: event.id,
     eventType: event.eventType,
     aggregateType: event.aggregateType,
@@ -45,6 +47,7 @@ export function mapOutboxEvents(events: OutboxListEvent[]) {
     lastError: event.lastError,
     processedAt: event.processedAt?.toISOString() ?? null,
     createdAt: event.createdAt.toISOString(),
+    lastFailure: failure ? { endpointName: failure.endpoint.name, error: failure.error } : null,
   }));
 }
 

@@ -1,4 +1,4 @@
-import { WORK_INTERVAL_TYPES } from '../constants.js';
+import { isWorkingTimeCategory } from '../constants.js';
 import { roundToTwo } from '../numerical/precision.js';
 
 export interface PlanVsActualSlot {
@@ -10,27 +10,37 @@ export interface PlanVsActualSlot {
 export interface PlanVsActualResult {
   totalSlots: number;
   mismatchedSlots: number;
+  /** For information only: more people than planned is not a gap in the plan. */
+  overstaffedSlots: number;
   complianceRate: number;
 }
 
-/** Summarize exact headcount mismatches without treating an empty plan as a failure. */
+/** A rate only reads 1 when nothing is missing; rounding must not hide one open slot among hundreds. */
+function rate(part: number, whole: number): number {
+  if (part >= whole) return 1;
+  return Math.min(roundToTwo(part / whole), 0.99);
+}
+
+/** Summarize understaffed slots without treating an empty plan as a failure. */
 export function comparePlanVsActual(slots: PlanVsActualSlot[]): PlanVsActualResult {
   if (slots.length === 0) {
     return {
       totalSlots: 0,
       mismatchedSlots: 0,
+      overstaffedSlots: 0,
       complianceRate: 1,
     };
   }
 
   const mismatchedSlots = slots.filter(
-    (slot) => slot.plannedHeadcount !== slot.actualHeadcount,
+    (slot) => slot.actualHeadcount < slot.plannedHeadcount,
   ).length;
 
   return {
     totalSlots: slots.length,
     mismatchedSlots,
-    complianceRate: roundToTwo((slots.length - mismatchedSlots) / slots.length),
+    overstaffedSlots: slots.filter((slot) => slot.actualHeadcount > slot.plannedHeadcount).length,
+    complianceRate: rate(slots.length - mismatchedSlots, slots.length),
   };
 }
 
@@ -118,16 +128,13 @@ function parseCoverageSlot(slot: PlanVsActualCoverageSlot): ParsedCoverageSlot {
   };
 }
 
-function buildBookingIntervalIndex(
-  bookings: PlanVsActualBooking[],
-  allowedCategories: ReadonlySet<string>,
-): BookingIntervalIndex {
+function buildBookingIntervalIndex(bookings: PlanVsActualBooking[]): BookingIntervalIndex {
   const eligibleBookings: ParsedBooking[] = [];
   const indexedBookings: ParsedBooking[] = [];
   const nonIndexableBookings: ParsedBooking[] = [];
 
   bookings.forEach((booking, inputIndex) => {
-    if (!allowedCategories.has(booking.timeTypeCategory)) {
+    if (!isWorkingTimeCategory(booking.timeTypeCategory)) {
       return;
     }
 
@@ -259,17 +266,10 @@ function slotDurationMinutes(slot: ParsedCoverageSlot): number {
   return (slot.endMs - slot.startMs) / 60_000;
 }
 
-function plannedHeadcount(slot: PlanVsActualCoverageSlot): {
-  assignedHeadcount: number;
-  plannedHeadcount: number;
-} {
-  const assignedHeadcount = new Set(slot.assignedPersonIds).size;
-  // Minimum staffing is the legal/operational floor; explicit assignments can
-  // raise the planned headcount for a concrete shift.
-  return {
-    assignedHeadcount,
-    plannedHeadcount: Math.max(slot.minStaffing, assignedHeadcount),
-  };
+// Minimum staffing is the legal/operational floor; explicit assignments can
+// raise the planned headcount for a concrete shift.
+function plannedHeadcount(slot: PlanVsActualCoverageSlot): number {
+  return Math.max(slot.minStaffing, new Set(slot.assignedPersonIds).size);
 }
 
 function collectBookingRangesByPerson(
@@ -295,41 +295,73 @@ function collectBookingRangesByPerson(
   return bookingRangesByPerson;
 }
 
-function summarizeCoveredPersons(
-  bookingRangesByPerson: Map<string, MinuteRange[]>,
-  minimumCoverageMinutes: number,
-): { actualHeadcount: number; totalCoveredMinutes: number } {
-  let actualHeadcount = 0;
-  let totalCoveredMinutes = 0;
+type SlotState = {
+  slot: ParsedCoverageSlot;
+  assigned: Set<string>;
+  plannedHeadcount: number;
+  /** Booked time within the slot per person, relative to its start. */
+  ranges: Map<string, MinuteRange[]>;
+  coveredMinutes: Map<string, number>;
+};
 
-  for (const ranges of bookingRangesByPerson.values()) {
-    const personCoveredMinutes = mergeMinuteRanges(ranges);
-    if (personCoveredMinutes >= minimumCoverageMinutes) {
-      actualHeadcount += 1;
-      totalCoveredMinutes += personCoveredMinutes;
-    }
-  }
-
-  return { actualHeadcount, totalCoveredMinutes };
+/** The parts of the ranges that no other slot has counted for this person yet. */
+function unclaimed(ranges: MinuteRange[], claimed: MinuteRange[]): MinuteRange[] {
+  return claimed.reduce(
+    (open, taken) =>
+      open.flatMap((range) =>
+        [
+          { start: range.start, end: Math.min(range.end, taken.start) },
+          { start: Math.max(range.start, taken.end), end: range.end },
+        ].filter((part) => part.start < part.end),
+      ),
+    ranges,
+  );
 }
 
-function evaluateCoverageSlot(
-  slot: ParsedCoverageSlot,
-  bookingIndex: BookingIntervalIndex,
-  coverageThreshold: number,
-): PlanVsActualCoverageSlotResult {
-  const { assignedHeadcount, plannedHeadcount: plannedSlotHeadcount } = plannedHeadcount(slot);
+/**
+ * Counts every booked minute of a person for one slot only, so that one booking cannot staff two
+ * shifts at the same time. It goes to the shift the person is assigned to, then to a shift that is
+ * still short, then to any other.
+ */
+function assignCoverage(states: SlotState[], coverageThreshold: number): void {
+  const claimed = new Map<string, MinuteRange[]>();
+  const ordered = [...states].sort((left, right) => left.slot.startMs - right.slot.startMs);
+  const passes: Array<(state: SlotState, personId: string) => boolean> = [
+    (state, personId) => state.assigned.has(personId),
+    (state) => state.coveredMinutes.size < state.plannedHeadcount,
+    () => true,
+  ];
+  for (const isEligible of passes) {
+    for (const state of ordered) {
+      const { slot } = state;
+      for (const [personId, ranges] of state.ranges) {
+        if (state.coveredMinutes.has(personId) || !isEligible(state, personId)) continue;
+        const taken = claimed.get(personId) ?? [];
+        const open = unclaimed(
+          ranges.map(({ start, end }) => ({
+            start: start + slot.startMs,
+            end: end + slot.startMs,
+          })),
+          taken,
+        );
+        const minutes = mergeMinuteRanges(open.map((range) => ({ ...range })));
+        if (minutes === 0 || minutes < slotDurationMinutes(slot) * coverageThreshold) continue;
+        state.coveredMinutes.set(personId, minutes);
+        claimed.set(personId, [...taken, ...open]);
+      }
+    }
+  }
+}
+
+function slotResult(state: SlotState): PlanVsActualCoverageSlotResult {
+  const { slot } = state;
   const durationMinutes = slotDurationMinutes(slot);
-  const minimumCoverageMinutes = durationMinutes * coverageThreshold;
-  const bookingRangesByPerson = collectBookingRangesByPerson(slot, bookingIndex);
-  const { actualHeadcount, totalCoveredMinutes } = summarizeCoveredPersons(
-    bookingRangesByPerson,
-    minimumCoverageMinutes,
+  const actualHeadcount = state.coveredMinutes.size;
+  // Extra people do not make up for the time a planned place was empty.
+  const coveredMinutes = Math.min(
+    [...state.coveredMinutes.values()].reduce((sum, minutes) => sum + minutes, 0),
+    Math.max(durationMinutes, 0) * state.plannedHeadcount,
   );
-  const durationCoverageRatio =
-    durationMinutes > 0 && actualHeadcount > 0
-      ? roundToTwo(totalCoveredMinutes / (durationMinutes * plannedSlotHeadcount))
-      : 0;
 
   return {
     shiftId: slot.shiftId,
@@ -337,14 +369,17 @@ function evaluateCoverageSlot(
     endTime: slot.endTime,
     shiftType: slot.shiftType,
     minStaffing: slot.minStaffing,
-    assignedHeadcount,
-    plannedHeadcount: plannedSlotHeadcount,
+    assignedHeadcount: state.assigned.size,
+    plannedHeadcount: state.plannedHeadcount,
     actualHeadcount,
-    delta: actualHeadcount - plannedSlotHeadcount,
-    compliant: actualHeadcount >= plannedSlotHeadcount,
+    delta: actualHeadcount - state.plannedHeadcount,
+    compliant: actualHeadcount >= state.plannedHeadcount,
     plannedDurationMinutes: durationMinutes,
-    actualCoveredMinutes: roundToTwo(totalCoveredMinutes),
-    durationCoverageRatio,
+    actualCoveredMinutes: roundToTwo(coveredMinutes),
+    durationCoverageRatio:
+      durationMinutes > 0 && actualHeadcount > 0
+        ? rate(coveredMinutes, durationMinutes * state.plannedHeadcount)
+        : 0,
   };
 }
 
@@ -378,6 +413,7 @@ export function evaluatePlanVsActualCoverage(
     return {
       totalSlots: 0,
       mismatchedSlots: 0,
+      overstaffedSlots: 0,
       complianceRate: 1,
       understaffedSlots: 0,
       coverageRate: 1,
@@ -386,12 +422,20 @@ export function evaluatePlanVsActualCoverage(
     };
   }
 
-  const allowedCategories = WORK_INTERVAL_TYPES;
-  const bookingIndex = buildBookingIntervalIndex(bookings, allowedCategories);
+  const bookingIndex = buildBookingIntervalIndex(bookings);
 
-  const slotResults = slots.map((slot) =>
-    evaluateCoverageSlot(parseCoverageSlot(slot), bookingIndex, coverageThreshold),
-  );
+  const states: SlotState[] = slots.map((entry) => {
+    const slot = parseCoverageSlot(entry);
+    return {
+      slot,
+      assigned: new Set(slot.assignedPersonIds),
+      plannedHeadcount: plannedHeadcount(slot),
+      ranges: collectBookingRangesByPerson(slot, bookingIndex),
+      coveredMinutes: new Map(),
+    };
+  });
+  assignCoverage(states, coverageThreshold);
+  const slotResults = states.map(slotResult);
 
   const summary = comparePlanVsActual(
     slotResults.map((slot) => ({
@@ -408,9 +452,9 @@ export function evaluatePlanVsActualCoverage(
   return {
     ...summary,
     understaffedSlots,
-    coverageRate: roundToTwo((slotResults.length - understaffedSlots) / slotResults.length),
+    coverageRate: rate(slotResults.length - understaffedSlots, slotResults.length),
     durationCoverageRate:
-      totalPlannedMinutes > 0 ? roundToTwo(totalActualMinutes / totalPlannedMinutes) : 1,
+      totalPlannedMinutes > 0 ? rate(totalActualMinutes, totalPlannedMinutes) : 1,
     slots: slotResults,
   };
 }

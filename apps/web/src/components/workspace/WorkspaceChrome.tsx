@@ -1,37 +1,31 @@
 'use client';
 
+import type { InboxWaiting } from '@cueq/contracts';
 import Link from 'next/link';
-import {
-  Suspense,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-  type RefObject,
-} from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AssignmentSelector } from './AssignmentSelector';
 import type { AssignmentContextState } from './use-assignment-context';
 import { BrandMark } from '../BrandMark';
 import { LocaleSwitchLink } from '../LocaleSwitchLink';
-import { WorkspaceIcon } from '../WorkspaceIcon';
 import {
   getStoredPreference,
   THEME_PREFERENCE_SLOT,
+  useStoredPreference,
   toggleThemePreference,
   type ThemePreference,
 } from '../../platform/browser/preferences';
 import { ChromeGlyph } from './ChromeGlyph';
 import { CommandPalette } from './CommandPalette';
 import {
-  activeSectionLabel,
-  getVisibleNavGroups,
+  getVisibleNavAreas,
+  INBOX_ITEM,
   isNavItemActive,
   navItemHref,
   navItemLabel,
   SETTINGS_ITEM,
 } from './nav-items';
-import type { MeProfile, NavItem, SessionPhase, WorkspaceMessages } from './types';
+import type { MeProfile, NavArea, NavItem, SessionPhase, WorkspaceMessages } from './types';
+import { useFocusPanel } from './use-focus-panel';
 import { sessionLabelFor } from './use-current-session';
 
 interface WorkspaceChromeProps {
@@ -43,160 +37,104 @@ interface WorkspaceChromeProps {
   messages: WorkspaceMessages;
   phase: SessionPhase;
   profile: MeProfile | null;
-  lastSuccessfulAt: number | null;
   refresh: () => void;
+  waiting: InboxWaiting;
 }
 
-function TaskNavLink({
-  item,
-  locale,
-  pathname,
-  messages,
-  onNavigate,
-}: {
-  item: NavItem;
+interface NavContext {
   locale: string;
   pathname: string;
   messages: WorkspaceMessages;
+  waiting: InboxWaiting;
+}
+
+/** The number behind "Requests" and "Inbox"; nothing when nothing waits. */
+function WaitingCount({ of, nav }: { of: string; nav: NavContext }) {
+  const requests = of === 'approvals';
+  const count = requests ? nav.waiting.requests : of === 'inbox' ? nav.waiting.messages : 0;
+  if (!count) return null;
+  const label = requests ? nav.messages.waitingRequests : nav.messages.unreadMessages;
+  return (
+    <>
+      <span className="cq-count" aria-hidden="true">
+        {count > 99 ? '99+' : count}
+      </span>
+      <span className="cq-sr-only">{`, ${label.replace('{count}', String(count))}`}</span>
+    </>
+  );
+}
+
+function NavItemLink({
+  item,
+  nav,
+  onNavigate,
+}: {
+  item: NavItem;
+  nav: NavContext;
   onNavigate?: () => void;
 }) {
-  const active = isNavItemActive(pathname, locale, item);
-  const label = navItemLabel(item, messages);
   return (
     <Link
-      className="cq-task-link"
-      data-active={active || undefined}
-      aria-current={active ? 'page' : undefined}
-      aria-label={item.key === 'dashboard' ? messages.nav.dashboard : undefined}
-      href={navItemHref(locale, item)}
+      href={navItemHref(nav.locale, item)}
+      aria-current={isNavItemActive(nav.pathname, nav.locale, item) ? 'page' : undefined}
       onClick={onNavigate}
     >
-      <WorkspaceIcon name={item.icon} />
-      <span>{label}</span>
+      {navItemLabel(item, nav.messages)}
+      <WaitingCount of={item.key} nav={nav} />
     </Link>
   );
 }
 
-function SessionChip({
-  phase,
-  profile,
-  messages,
-}: {
-  phase: SessionPhase;
-  profile: MeProfile | null;
-  messages: WorkspaceMessages;
-}) {
-  const sessionLabel = sessionLabelFor(phase, messages);
-  const identity = profile
-    ? `${profile.firstName} ${profile.lastName} · ${messages.roles[profile.role]}`
-    : sessionLabel;
+function isAreaActive(area: NavArea, nav: NavContext): boolean {
+  return area.items.some((item) => isNavItemActive(nav.pathname, nav.locale, item));
+}
+
+function AreaLinks({ areas, nav }: { areas: readonly NavArea[]; nav: NavContext }) {
   return (
-    <div className="cq-session-chip" title={sessionLabel}>
-      <span className="cq-session-dot" data-phase={phase} aria-hidden="true" />
-      {profile ? <strong>{identity}</strong> : <span>{identity}</span>}
-    </div>
+    <nav className="cq-areas" aria-label={nav.messages.title}>
+      {areas.map((area) => {
+        const target = area.items[0];
+        return target ? (
+          <Link
+            key={area.key}
+            href={navItemHref(nav.locale, target)}
+            data-active={isAreaActive(area, nav) || undefined}
+            aria-current={isAreaActive(area, nav) ? 'true' : undefined}
+          >
+            {nav.messages.areas[area.key]}
+            <WaitingCount of={area.key} nav={nav} />
+          </Link>
+        ) : null;
+      })}
+    </nav>
   );
 }
 
-function WorkspaceMobileHeader({
-  messages,
-  profile,
-  sessionLabel,
-  homeHref,
-  navigationOpen,
-  theme,
-  onToggleTheme,
-  onToggleNavigation,
-  toggleRef,
-}: {
-  messages: WorkspaceMessages;
-  profile: MeProfile | null;
-  sessionLabel: string;
-  homeHref: string;
-  navigationOpen: boolean;
-  theme: ThemePreference;
-  onToggleTheme: () => void;
-  onToggleNavigation: () => void;
-  toggleRef: RefObject<HTMLButtonElement | null>;
-}) {
+/** Second level: only shown when an area really has more than one page. */
+function AreaPages({ areas, nav }: { areas: readonly NavArea[]; nav: NavContext }) {
+  const active = areas.find((area) => isAreaActive(area, nav));
+  const bar = useRef<HTMLElement>(null);
+  // On a phone the row is wider than the screen; the open page must not hide at its end.
+  useEffect(() => {
+    const current = bar.current?.querySelector<HTMLElement>('[aria-current]');
+    if (bar.current && current)
+      bar.current.scrollLeft =
+        current.offsetLeft - (bar.current.clientWidth - current.offsetWidth) / 2;
+  }, [nav.pathname]);
+  if (!active || active.items.length < 2) return null;
   return (
-    <header className="cq-mobile-header">
-      <div className="cq-mobile-brand">
-        <BrandMark href={homeHref} variant="compact" />
-        <span>{profile ? messages.roles[profile.role] : sessionLabel}</span>
-      </div>
-      <div className="cq-mobile-tools">
-        <button
-          type="button"
-          className="cq-chrome-icon-button"
-          onClick={onToggleTheme}
-          aria-label={theme === 'dark' ? messages.themeToLight : messages.themeToDark}
-          title={theme === 'dark' ? messages.themeToLight : messages.themeToDark}
-        >
-          <ChromeGlyph name={theme === 'dark' ? 'sun' : 'moon'} />
-        </button>
-        <button
-          ref={toggleRef}
-          type="button"
-          className="cq-nav-toggle"
-          aria-expanded={navigationOpen}
-          aria-controls="workspace-navigation"
-          onClick={onToggleNavigation}
-          aria-label={navigationOpen ? messages.closeNavigation : messages.openNavigation}
-        >
-          <WorkspaceIcon name="menu" />
-          <span>{navigationOpen ? messages.closeNavigation : messages.navigationMenu}</span>
-        </button>
-      </div>
-    </header>
+    <nav ref={bar} className="cq-pages" aria-label={nav.messages.areas[active.key]}>
+      {active.items.map((item) => (
+        <NavItemLink key={item.path} item={item} nav={nav} />
+      ))}
+    </nav>
   );
 }
 
-function SessionPanel({
-  phase,
-  profile,
-  messages,
-  locale,
-  refresh,
-}: {
-  phase: SessionPhase;
-  profile: MeProfile | null;
-  messages: WorkspaceMessages;
-  locale: string;
-  refresh: () => void;
-}) {
-  const sessionLabel = sessionLabelFor(phase, messages);
-  return (
-    <div className="cq-session-panel" aria-live="polite">
-      <span className="cq-session-state" data-phase={phase}>
-        <span aria-hidden="true" />
-        {sessionLabel}
-      </span>
-      {profile ? (
-        <div className="cq-session-person">
-          <strong>{`${profile.firstName} ${profile.lastName}`}</strong>
-          <span>{messages.roles[profile.role]}</span>
-          <span>{`${messages.organizationUnit}: ${profile.organizationUnitId}`}</span>
-        </div>
-      ) : null}
-      {phase === 'error' || phase === 'offline' ? (
-        <button type="button" className="cq-session-retry" onClick={refresh}>
-          {messages.sessionRetry}
-        </button>
-      ) : null}
-      <Link className="cq-session-settings" href={`/${locale}/settings`}>
-        {messages.sessionSettings}
-      </Link>
-    </div>
-  );
-}
-
-function formatFreshness(lastSuccessfulAt: number, locale: string): string {
-  return new Intl.DateTimeFormat(locale === 'en' ? 'en-GB' : 'de-DE', {
-    timeZone: 'Europe/Berlin',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(new Date(lastSuccessfulAt));
+function resolvedTheme(): 'light' | 'dark' {
+  const stored = getStoredPreference(THEME_PREFERENCE_SLOT, 'system') as ThemePreference;
+  if (stored !== 'system') return stored;
+  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
 export function WorkspaceChrome({
@@ -208,80 +146,34 @@ export function WorkspaceChrome({
   messages,
   phase,
   profile,
-  lastSuccessfulAt,
   refresh,
+  waiting,
 }: WorkspaceChromeProps) {
-  const [navigationOpen, setNavigationOpen] = useState(false);
+  const [panelOpen, setPanelOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
-  const [theme, setTheme] = useState<ThemePreference>('system');
-  const [shortcut, setShortcut] = useState('Ctrl K');
-  const navigationToggleRef = useRef<HTMLButtonElement>(null);
+  useStoredPreference(THEME_PREFERENCE_SLOT, 'system');
+  // Only read once a menu is open, which never happens on the server.
+  const theme = panelOpen ? resolvedTheme() : 'light';
+  const panelRef = useRef<HTMLDivElement>(null);
+  const panelTriggerRef = useRef<HTMLButtonElement>(null);
   const commandTriggerRef = useRef<HTMLButtonElement>(null);
-  const navigationPanelRef = useRef<HTMLElement>(null);
-  const homeHref = `/${locale}/dashboard`;
+  const nav: NavContext = { locale, pathname, messages, waiting };
+  const areas = getVisibleNavAreas(profile);
+  const commandItems = [...areas.flatMap((area) => area.items), INBOX_ITEM, SETTINGS_ITEM];
   const sessionLabel = sessionLabelFor(phase, messages);
-  const groups = getVisibleNavGroups(profile);
-  const commandItems = [...groups.flatMap((group) => group.items), SETTINGS_ITEM];
-  const section = activeSectionLabel(pathname, locale, profile, messages);
+  const disconnected = phase === 'error' || phase === 'offline';
 
-  const closeNavigation = useCallback(() => {
-    setNavigationOpen((wasOpen) => {
-      if (wasOpen) navigationToggleRef.current?.focus();
-      return false;
-    });
+  const closePanel = useCallback(() => {
+    setPanelOpen(false);
+    panelTriggerRef.current?.focus();
   }, []);
   const closeCommand = useCallback(() => {
     setCommandOpen(false);
     commandTriggerRef.current?.focus();
   }, []);
-  const toggleTheme = useCallback(() => {
-    setTheme(toggleThemePreference());
-  }, []);
+  useFocusPanel(panelOpen, panelRef, closePanel);
 
-  useEffect(() => {
-    const storedTheme = getStoredPreference(THEME_PREFERENCE_SLOT, 'system') as ThemePreference;
-    setTheme(
-      storedTheme === 'system'
-        ? window.matchMedia('(prefers-color-scheme: dark)').matches
-          ? 'dark'
-          : 'light'
-        : storedTheme,
-    );
-    if (/Mac|iPhone|iPad/.test(navigator.platform)) setShortcut('⌘ K');
-  }, []);
-
-  useEffect(() => {
-    if (!navigationOpen) return undefined;
-    const panel = navigationPanelRef.current;
-    const focusable = Array.from(
-      panel?.querySelectorAll<HTMLElement>(
-        'a[href], button:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
-      ) ?? [],
-    );
-    (
-      panel?.querySelector<HTMLElement>('.cq-task-link[data-active], .cq-task-link') ?? focusable[0]
-    )?.focus();
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        closeNavigation();
-        return;
-      }
-      if (event.key !== 'Tab' || focusable.length === 0) return;
-      const first = focusable[0];
-      const last = focusable.at(-1);
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last?.focus();
-      }
-      if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first?.focus();
-      }
-    };
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [navigationOpen, closeNavigation]);
-
+  useEffect(() => setPanelOpen(false), [pathname]);
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
@@ -296,128 +188,104 @@ export function WorkspaceChrome({
 
   return (
     <>
-      <WorkspaceMobileHeader
-        messages={messages}
-        profile={profile}
-        sessionLabel={sessionLabel}
-        homeHref={homeHref}
-        navigationOpen={navigationOpen}
-        theme={theme}
-        onToggleTheme={toggleTheme}
-        onToggleNavigation={() => setNavigationOpen((value) => !value)}
-        toggleRef={navigationToggleRef}
-      />
-      <div className="cq-app-shell" data-navigation-open={navigationOpen || undefined}>
-        <aside
-          ref={navigationPanelRef}
-          id="workspace-navigation"
-          className="cq-chrome cq-app-sidebar"
-          aria-label={messages.title}
-        >
-          <div className="cq-sidebar-brand">
-            <BrandMark href={homeHref} descriptor={messages.brandDescriptor} />
-          </div>
-          <nav className="cq-task-nav" aria-label={messages.title}>
-            {groups.map((group) => (
-              <div className="cq-nav-group" key={group.key}>
-                <p className="cq-nav-group-label">{messages[group.labelKey]}</p>
-                {group.items.map((item) => (
-                  <TaskNavLink
-                    key={item.path}
-                    item={item}
-                    locale={locale}
-                    pathname={pathname}
-                    messages={messages}
-                    onNavigate={closeNavigation}
-                  />
-                ))}
-              </div>
-            ))}
-          </nav>
-          <div className="cq-sidebar-foot">
-            {profile ? <AssignmentSelector context={assignment} messages={messages} /> : null}
-            <SessionPanel
-              phase={phase}
-              profile={profile}
-              messages={messages}
-              locale={locale}
-              refresh={refresh}
-            />
-            <div className="cq-sidebar-tools">
-              <Suspense
-                fallback={<span className="cq-locale-switch">{altLocale.toUpperCase()}</span>}
-              >
+      <header className="cq-top">
+        <BrandMark href={`/${locale}/dashboard`} label={messages.home} />
+        <AreaLinks areas={areas} nav={nav} />
+        <div className="cq-top-tools">
+          <button
+            ref={commandTriggerRef}
+            type="button"
+            className="cq-top-button"
+            onClick={() => setCommandOpen(true)}
+            aria-haspopup="dialog"
+          >
+            <ChromeGlyph name="search" />
+            <span>{messages.commandOpen}</span>
+          </button>
+          <NavItemLink item={INBOX_ITEM} nav={nav} />
+          <button
+            ref={panelTriggerRef}
+            type="button"
+            className="cq-top-button cq-account-button"
+            aria-expanded={panelOpen}
+            aria-controls="workspace-panel"
+            onClick={() => (panelOpen ? closePanel() : setPanelOpen(true))}
+          >
+            <span className="cq-account-name">
+              {profile ? `${profile.firstName} ${profile.lastName}` : messages.account}
+            </span>
+            <span className="cq-account-menu">
+              <ChromeGlyph name={panelOpen ? 'close' : 'menu'} />
+              {messages.navigationMenu}
+            </span>
+          </button>
+        </div>
+      </header>
+      {disconnected ? (
+        <div className="cq-session-alert" role="alert">
+          <span>{sessionLabel}</span>
+          <button type="button" className="cq-btn-secondary" onClick={refresh}>
+            {messages.sessionRetry}
+          </button>
+        </div>
+      ) : null}
+      {panelOpen ? (
+        <>
+          <div className="cq-panel-scrim" aria-hidden="true" onClick={closePanel} />
+          <div
+            ref={panelRef}
+            id="workspace-panel"
+            className="cq-side-panel"
+            role="dialog"
+            aria-modal="true"
+            aria-label={messages.navigationMenu}
+          >
+            <nav className="cq-panel-areas" aria-label={messages.title}>
+              {areas.map((area) => (
+                <div key={area.key}>
+                  <p>{messages.areas[area.key]}</p>
+                  {area.items.map((item) => (
+                    <NavItemLink key={item.path} item={item} nav={nav} onNavigate={closePanel} />
+                  ))}
+                </div>
+              ))}
+            </nav>
+            <section className="cq-panel-account" aria-label={messages.account}>
+              {profile ? (
+                <p>
+                  <strong>{`${profile.firstName} ${profile.lastName}`}</strong>
+                  {messages.roles[profile.role]}
+                </p>
+              ) : (
+                <p>{sessionLabel}</p>
+              )}
+              {profile ? <AssignmentSelector context={assignment} messages={messages} /> : null}
+              <button type="button" className="cq-btn-secondary" onClick={toggleThemePreference}>
+                {theme === 'dark' ? messages.themeToLight : messages.themeToDark}
+              </button>
+              <Suspense fallback={null}>
                 <LocaleSwitchLink
                   locale={locale}
                   targetLocale={altLocale}
-                  label={altLocale.toUpperCase()}
+                  label={messages.localeSwitch}
                 />
               </Suspense>
-              <Link
-                className="cq-session-settings"
-                href={navItemHref(locale, SETTINGS_ITEM)}
-                data-active={isNavItemActive(pathname, locale, SETTINGS_ITEM) || undefined}
-                aria-current={isNavItemActive(pathname, locale, SETTINGS_ITEM) ? 'page' : undefined}
-                onClick={closeNavigation}
-              >
-                <WorkspaceIcon name="settings" />
-                <span>{messages.nav.settings}</span>
-              </Link>
-            </div>
+              <NavItemLink item={SETTINGS_ITEM} nav={nav} onNavigate={closePanel} />
+            </section>
           </div>
-        </aside>
-        <div className="cq-shell-content">
-          <header className="cq-topbar">
-            <p className="cq-topbar-context">
-              <span>{messages.universityName}</span>
-              <strong>{section}</strong>
-            </p>
-            <button
-              ref={commandTriggerRef}
-              type="button"
-              className="cq-command-trigger"
-              onClick={() => setCommandOpen(true)}
-              aria-haspopup="dialog"
-            >
-              <ChromeGlyph name="search" />
-              <span>{messages.commandOpen}</span>
-              <kbd>{shortcut}</kbd>
-            </button>
-            <button
-              type="button"
-              className="cq-chrome-icon-button"
-              onClick={toggleTheme}
-              aria-label={theme === 'dark' ? messages.themeToLight : messages.themeToDark}
-              title={theme === 'dark' ? messages.themeToLight : messages.themeToDark}
-            >
-              <ChromeGlyph name={theme === 'dark' ? 'sun' : 'moon'} />
-            </button>
-            <SessionChip phase={phase} profile={profile} messages={messages} />
-            <span className="cq-topbar-meta">
-              Europe/Berlin
-              {lastSuccessfulAt != null ? ` · ${formatFreshness(lastSuccessfulAt, locale)}` : ''}
-            </span>
-          </header>
-          <main id="main-content" className="cq-app-main" inert={navigationOpen || undefined}>
-            {children}
-          </main>
-        </div>
-      </div>
-      {navigationOpen ? (
-        <button
-          type="button"
-          className="cq-navigation-scrim"
-          aria-label={messages.closeNavigation}
-          onClick={closeNavigation}
-        />
+        </>
       ) : null}
+      <AreaPages areas={areas} nav={nav} />
+      <main id="main-content" className="cq-main" tabIndex={-1} inert={panelOpen || undefined}>
+        {children}
+      </main>
       <CommandPalette
         locale={locale}
         messages={messages}
         items={commandItems}
         open={commandOpen}
         onClose={closeCommand}
-        onToggleTheme={toggleTheme}
+        onToggleTheme={toggleThemePreference}
       />
     </>
   );

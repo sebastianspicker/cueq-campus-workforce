@@ -23,55 +23,64 @@ export type WebhookDeliveryResult = {
   records: DeliveryRecord[];
 };
 
+/** A new endpoint receives what happens from its registration on, not the history before it. */
 export function activeEndpointsForEvent(
   webhookEndpoint: Pick<PrismaService, 'webhookEndpoint'>['webhookEndpoint'],
-  eventType: string,
+  event: Pick<DispatchableOutboxEvent, 'eventType' | 'createdAt'>,
 ): Promise<DeliveryEndpoint[]> {
   return webhookEndpoint.findMany({
-    where: { isActive: true, subscribedEvents: { has: eventType } },
+    where: {
+      isActive: true,
+      subscribedEvents: { has: event.eventType },
+      createdAt: { lte: event.createdAt },
+    },
     orderBy: { createdAt: 'asc' },
   });
 }
 
+/**
+ * The endpoints that still need the event, and the number of this attempt. The number continues
+ * the stored deliveries, because an event that was put back counts its own attempts from zero.
+ */
 export async function deliveryTargets(
   webhookDelivery: Pick<PrismaService, 'webhookDelivery'>['webhookDelivery'],
   eventId: string,
   endpoints: DeliveryEndpoint[],
-): Promise<DeliveryEndpoint[]> {
-  const successfulDeliveries = await webhookDelivery.findMany({
-    where: {
-      outboxEventId: eventId,
-      status: 'SUCCESS',
-      endpointId: { in: endpoints.map((endpoint) => endpoint.id) },
-    },
-    select: { endpointId: true },
+): Promise<{ targets: DeliveryEndpoint[]; attempt: number }> {
+  const deliveries = await webhookDelivery.findMany({
+    where: { outboxEventId: eventId },
+    select: { endpointId: true, status: true, attempt: true },
   });
-  const successfulEndpointIds = new Set(
-    successfulDeliveries.map((delivery) => delivery.endpointId),
+  const delivered = new Set(
+    deliveries.filter(({ status }) => status === 'SUCCESS').map(({ endpointId }) => endpointId),
   );
-  return endpoints.filter((endpoint) => !successfulEndpointIds.has(endpoint.id));
+  return {
+    targets: endpoints.filter((endpoint) => !delivered.has(endpoint.id)),
+    attempt: Math.max(0, ...deliveries.map(({ attempt }) => attempt)) + 1,
+  };
 }
 
+/** Leaves out endpoints whose secret cannot be read; only their own delivery fails. */
 export function signingSecretsForTargets(
   endpoints: DeliveryEndpoint[],
   decrypt: typeof decryptWebhookSigningSecret,
-  configurationError: string,
-): Map<string, string> | null {
+): Map<string, string> {
   const signingSecrets = new Map<string, string>();
-  try {
-    for (const endpoint of endpoints) {
-      if (!endpoint.secretRef) throw new Error(configurationError);
-      signingSecrets.set(endpoint.id, decrypt(endpoint.secretRef, endpoint.id));
+  for (const { id, secretRef } of endpoints) {
+    if (!secretRef) continue;
+    try {
+      signingSecrets.set(id, decrypt(secretRef, id));
+    } catch {
+      // The missing entry becomes a failed delivery that names the configuration.
     }
-    return signingSecrets;
-  } catch {
-    return null;
   }
+  return signingSecrets;
 }
 
 export async function deliverWebhookTargets(input: {
   event: DispatchableOutboxEvent;
   endpoints: DeliveryEndpoint[];
+  attempt: number;
   signingSecrets: Map<string, string>;
   initialClaimUntil: Date;
   timeoutMs: number;
@@ -79,10 +88,9 @@ export async function deliverWebhookTargets(input: {
   renewClaim: (currentLease: Date) => Promise<Date>;
   post: typeof postWebhook;
 }): Promise<WebhookDeliveryResult> {
-  const { event, endpoints, signingSecrets, timeoutMs, configurationError, renewClaim, post } =
-    input;
+  const { event, endpoints, attempt, signingSecrets, timeoutMs, configurationError } = input;
+  const { renewClaim, post } = input;
   const body = JSON.stringify(webhookEnvelope(event));
-  const attempt = event.attempts + 1;
   let claimUntil = input.initialClaimUntil;
   const records: DeliveryRecord[] = [];
   let lastError: string | null = null;

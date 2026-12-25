@@ -1,88 +1,120 @@
-/** Executes the access-controlled, transaction-safe closing checklist flow. */
+/** Computes the closing checklist and answers the access-controlled reads of it. */
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
-import { Role } from '@cueq/database';
-import { generateClosingChecklist } from '@cueq/domain';
+import { Role, type Prisma } from '@cueq/database';
+import { CursorQuerySchema } from '@cueq/contracts';
+import { generateClosingChecklist, type ChecklistFinding } from '@cueq/domain';
 import type { PrismaService } from '../../persistence/prisma.service.js';
 import type { AuthenticatedIdentity } from '../../platform/auth/auth.types.js';
+import { parseRequest } from '../../platform/http/validation/zod-validation.pipe.js';
 import { toCoreClosingStatus } from '../../platform/transactions/closing-lock.helper.js';
 import {
   calculateClosingChecklistMetrics,
+  withPersonNames,
   type ChecklistPeriod,
   type ClosingDb,
 } from './closing-checklist-metrics.js';
+import { checklistFindingPage } from './closing-checklist-findings.js';
+import { MAX_CHECKLIST_FINDINGS } from './closing-checklist-rules.js';
 import type { EventOutboxHelper } from '../audit/public.js';
 import { CLOSING_READ_ROLES, type PersonHelper } from '../people/public.js';
 import type { TimeThresholdPolicyHelper } from '../policy/public.js';
 import type { TimeAccountsPort } from '../attendance/public.js';
-import { lockClosingPeriodWrites } from '../../platform/transactions/transaction-lock.helper.js';
 import { LONG_TRANSACTION_OPTIONS } from '../../platform/transactions/transaction-options.js';
 
 export type ClosingChecklistDependencies = {
   prisma: PrismaService;
   personHelper: Pick<PersonHelper, 'personForUser'>;
   eventOutboxHelper: Pick<EventOutboxHelper, 'enqueueDomainEvent'>;
-  timeThresholdPolicyHelper: Pick<TimeThresholdPolicyHelper, 'getActiveThresholds'>;
-  timeAccounts: Pick<TimeAccountsPort, 'listMissingForClosing'>;
+  timeThresholdPolicyHelper: Pick<TimeThresholdPolicyHelper, 'getThresholdsAt'>;
+  timeAccounts: Pick<TimeAccountsPort, 'reviewForClosing'>;
 };
 
-export type ClosingChecklistResponse = {
+export type ClosingChecklist = ReturnType<typeof generateClosingChecklist>;
+
+export type ClosingChecklistResponse = ClosingChecklist & {
   closingPeriodId: string;
   status: 'OPEN' | 'REVIEW' | 'APPROVED' | 'EXPORTED';
-  hasErrors: boolean;
-  items: ReturnType<typeof generateClosingChecklist>['items'];
 };
+
+/**
+ * Computes the checklist with the caller's transaction only, so it cannot wait for a second
+ * connection. Takes no locks: a caller that decides something holds them already.
+ */
+export async function evaluateClosingChecklist(
+  dependencies: ClosingChecklistDependencies,
+  db: ClosingDb,
+  period: ChecklistPeriod,
+) {
+  const { metrics, findings } = await calculateClosingChecklistMetrics(
+    db,
+    period,
+    (instant) => dependencies.timeThresholdPolicyHelper.getThresholdsAt(instant, db),
+    dependencies.timeAccounts,
+  );
+  const shown = await withPersonNames(
+    db,
+    Object.fromEntries(
+      Object.entries(findings).map(([code, list]) => [code, list.slice(0, MAX_CHECKLIST_FINDINGS)]),
+    ),
+  );
+  return { checklist: generateClosingChecklist(metrics, shown), findings };
+}
 
 export async function executeClosingChecklist(
   dependencies: ClosingChecklistDependencies,
   user: AuthenticatedIdentity,
   closingPeriodId: string,
-  db: ClosingDb = dependencies.prisma,
-  emitViolationEvent = true,
 ): Promise<ClosingChecklistResponse> {
+  return readChecklist(dependencies, user, closingPeriodId, async (db, period) => {
+    const { checklist } = await evaluateClosingChecklist(dependencies, db, period);
+    return {
+      closingPeriodId: period.id,
+      status: toCoreClosingStatus(period.status),
+      ...checklist,
+    };
+  });
+}
+
+export async function executeClosingChecklistFindings(
+  dependencies: ClosingChecklistDependencies,
+  user: AuthenticatedIdentity,
+  closingPeriodId: string,
+  code: string,
+  query: unknown,
+): Promise<{ items: ChecklistFinding[]; nextCursor: string | null }> {
+  const page = parseRequest(CursorQuerySchema, query);
+  return readChecklist(dependencies, user, closingPeriodId, async (db, period) => {
+    const { checklist, findings } = await evaluateClosingChecklist(dependencies, db, period);
+    if (!checklist.items.some((item) => item.code === code)) {
+      throw new NotFoundException('Checklist item not found.');
+    }
+    const result = checklistFindingPage(findings[code] ?? [], period.periodStart, page);
+    const named = await withPersonNames(db, { [code]: result.items });
+    return { items: named[code] ?? [], nextCursor: result.nextCursor };
+  });
+}
+
+/** Runs a read of one period on a consistent snapshot, without blocking anyone who writes. */
+async function readChecklist<T>(
+  dependencies: ClosingChecklistDependencies,
+  user: AuthenticatedIdentity,
+  closingPeriodId: string,
+  read: (db: Prisma.TransactionClient, period: ChecklistPeriod) => Promise<T>,
+): Promise<T> {
   const actor = await dependencies.personHelper.personForUser(user);
   if (!CLOSING_READ_ROLES.has(user.role)) {
     throw new ForbiddenException('Role does not permit reading closing checklist details.');
   }
 
-  if (db === dependencies.prisma) {
-    return dependencies.prisma.$transaction(async (tx) => {
-      await lockClosingPeriodWrites(tx, closingPeriodId);
-      return executeClosingChecklist(dependencies, user, closingPeriodId, tx, emitViolationEvent);
-    }, LONG_TRANSACTION_OPTIONS);
-  }
-
-  const period = await findClosingPeriod(db, closingPeriodId);
-  assertClosingChecklistAccess(user, actor.organizationUnitId, period);
-  const { metrics, findings } = await calculateClosingChecklistMetrics(
-    db,
-    period,
-    () => dependencies.timeThresholdPolicyHelper.getActiveThresholds(),
-    dependencies.timeAccounts,
+  return dependencies.prisma.$transaction(
+    async (tx) => {
+      const period = await tx.closingPeriod.findUnique({ where: { id: closingPeriodId } });
+      if (!period) throw new NotFoundException('Closing period not found.');
+      assertClosingChecklistAccess(user, actor.organizationUnitId, period);
+      return read(tx, period);
+    },
+    { ...LONG_TRANSACTION_OPTIONS, isolationLevel: 'RepeatableRead' },
   );
-  const checklist = generateClosingChecklist(metrics, findings);
-  await emitChecklistViolation(
-    dependencies.eventOutboxHelper,
-    db,
-    period,
-    checklist,
-    emitViolationEvent,
-  );
-
-  return {
-    closingPeriodId: period.id,
-    status: toCoreClosingStatus(period.status),
-    hasErrors: checklist.hasErrors,
-    items: checklist.items,
-  };
-}
-
-async function findClosingPeriod(db: ClosingDb, id: string): Promise<ChecklistPeriod> {
-  const period = await db.closingPeriod.findUnique({
-    where: { id },
-    include: { exportRuns: true },
-  });
-  if (!period) throw new NotFoundException('Closing period not found.');
-  return period;
 }
 
 function assertClosingChecklistAccess(
@@ -95,15 +127,13 @@ function assertClosingChecklistAccess(
   throw new ForbiddenException('Team leads can only access closing checklist in their own unit.');
 }
 
-async function emitChecklistViolation(
+/** Tells webhook receivers that open errors stop a period; not sent when someone merely looks. */
+export async function emitChecklistViolation(
   eventOutboxHelper: Pick<EventOutboxHelper, 'enqueueDomainEvent'>,
-  db: ClosingDb,
   period: ChecklistPeriod,
-  checklist: ReturnType<typeof generateClosingChecklist>,
-  emitViolationEvent: boolean,
+  checklist: ClosingChecklist,
+  db?: ClosingDb,
 ): Promise<void> {
-  if (!emitViolationEvent || !checklist.hasErrors) return;
-
   const checklistCodes = checklist.items
     .filter((item) => item.severity === 'ERROR' && item.status === 'OPEN')
     .map((item) => item.code);

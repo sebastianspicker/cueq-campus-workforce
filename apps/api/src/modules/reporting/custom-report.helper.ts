@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { CustomReportOptionsSchema, CustomReportPreviewQuerySchema } from '@cueq/contracts';
 import type { AuthenticatedIdentity } from '../../platform/auth/auth.types.js';
+import { parseRequest } from '../../platform/http/validation/zod-validation.pipe.js';
 import type { ReportingAnalyticsHelper } from './reporting-analytics.helper.js';
 
 const METRIC_ALLOW_LIST: Record<string, Set<string>> = {
@@ -27,8 +28,8 @@ function buildCustomPreviewResponse(
   parsed: CustomPreviewBase,
   report: {
     organizationUnitId: string | null;
-    totals: Record<string, number>;
-    suppression?: unknown;
+    totals: Record<string, number> | null;
+    suppression?: { suppressed: boolean };
   },
 ) {
   return {
@@ -37,13 +38,16 @@ function buildCustomPreviewResponse(
     from: parsed.from,
     to: parsed.to,
     ...(report.suppression === undefined ? {} : { suppression: report.suppression }),
-    rows: [
-      {
-        // Unit-scoped reports cover one unit even without grouping; only a global report is 'ALL'.
-        group: report.organizationUnitId ?? 'ALL',
-        metrics: selectMetrics(report.totals, parsed.metrics),
-      },
-    ],
+    rows:
+      report.totals === null || report.suppression?.suppressed
+        ? []
+        : [
+            {
+              // Unit-scoped reports cover one unit even without grouping; only a global report is 'ALL'.
+              group: report.organizationUnitId ?? 'ALL',
+              metrics: selectMetrics(report.totals, parsed.metrics),
+            },
+          ],
   };
 }
 
@@ -77,7 +81,7 @@ export async function customReportPreview(
   if (typeof normalizedQuery.metrics === 'string')
     normalizedQuery.metrics = [normalizedQuery.metrics];
 
-  const parsed = CustomReportPreviewQuerySchema.parse(normalizedQuery);
+  const parsed = parseRequest(CustomReportPreviewQuerySchema, normalizedQuery);
   const allowedMetrics = METRIC_ALLOW_LIST[parsed.reportType];
   const disallowed = parsed.metrics.filter((metric) => !allowedMetrics?.has(metric));
   if (disallowed.length > 0) {

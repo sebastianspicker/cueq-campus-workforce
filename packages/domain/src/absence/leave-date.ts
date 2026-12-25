@@ -2,13 +2,11 @@
 import { parseDateOrDateTime } from '../calendar/date-parsing.js';
 import type { LeaveUsageEntry } from './leave-ledger.types.js';
 
-/** Parse a policy month-day value while accepting both `MM-DD` and year-prefixed forms. */
+/** Split a policy `MM-DD` value; LeaveRuleSchema guarantees the format of stored rules. */
 function parseMonthDay(value: string): { month: number; day: number } {
-  const parts = value.split('-').map(Number);
-  const month = parts.at(-2);
-  const day = parts.at(-1);
-  if (!month || !day) throw new Error(`Invalid month-day value: ${value}`);
-  return { month, day };
+  const match = /^(\d{2})-(\d{2})$/.exec(value);
+  if (!match) throw new Error(`Invalid month-day value: ${value}`);
+  return { month: Number(match[1]), day: Number(match[2]) };
 }
 
 /** Return the inclusive UTC start boundary for a leave-ledger year. */
@@ -27,8 +25,11 @@ export function deadlineForYear(year: number, monthDay: string): Date {
   return new Date(Date.UTC(year, month - 1, day, 23, 59, 59, 999));
 }
 
-/** Calculate the fraction of calendar months covered by employment during the ledger year. */
-export function coveredMonthFactor(
+/**
+ * Count the full months of employment within the ledger year (TV-L §26(2)). A month runs from the
+ * first day of employment to the day before the same date of the next month (BGB §§187, 188).
+ */
+export function fullMonthsOfEmployment(
   year: number,
   employmentStartDate?: string,
   employmentEndDate?: string,
@@ -37,24 +38,46 @@ export function coveredMonthFactor(
   const yearEnd = endOfYear(year);
   const start = employmentStartDate ? parseDateOrDateTime(employmentStartDate) : yearStart;
   const end = employmentEndDate ? parseDateOrDateTime(employmentEndDate) : yearEnd;
-  const effectiveStart = start > yearStart ? start : yearStart;
-  const effectiveEnd = end < yearEnd ? end : yearEnd;
-  if (effectiveEnd < effectiveStart) return 0;
-  return (effectiveEnd.getUTCMonth() - effectiveStart.getUTCMonth() + 1) / 12;
+  const from = start > yearStart ? start : yearStart;
+  const to = end < yearEnd ? end : yearEnd;
+  const dayAfterEnd = Date.UTC(to.getUTCFullYear(), to.getUTCMonth(), to.getUTCDate() + 1);
+
+  let months = 0;
+  while (months < 12) {
+    const month = from.getUTCMonth() + months + 1;
+    let next = Date.UTC(from.getUTCFullYear(), month, from.getUTCDate());
+    // Without a matching day the month ends with the last day of the next month.
+    if (new Date(next).getUTCDate() !== from.getUTCDate()) {
+      next = Date.UTC(from.getUTCFullYear(), month + 1, 1);
+    }
+    if (next > dayAfterEnd) break;
+    months += 1;
+  }
+  return months;
 }
 
-/** Select and chronologically order usage that is visible in the ledger as of the cutoff. */
+/** Whether the appointment has at least one day in the ledger year. */
+export function employmentOverlapsYear(
+  year: number,
+  employmentStartDate?: string,
+  employmentEndDate?: string,
+): boolean {
+  const start = employmentStartDate ? parseDateOrDateTime(employmentStartDate) : startOfYear(year);
+  const end = employmentEndDate ? parseDateOrDateTime(employmentEndDate) : endOfYear(year);
+  return start <= endOfYear(year) && end >= startOfYear(year) && start <= end;
+}
+
+/** Select and chronologically order the usage of the ledger year. */
 export function usageEntriesForLedger(
   entries: LeaveUsageEntry[] | undefined,
   year: number,
-  asOf: Date,
 ): LeaveUsageEntry[] {
   const yearStart = startOfYear(year);
   const yearEnd = endOfYear(year);
   return (entries ?? [])
     .filter((entry) => {
       const when = parseDateOrDateTime(entry.date);
-      return when >= yearStart && when <= yearEnd && when <= asOf;
+      return when >= yearStart && when <= yearEnd;
     })
     .sort((left, right) => left.date.localeCompare(right.date));
 }

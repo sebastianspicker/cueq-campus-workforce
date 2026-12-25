@@ -27,8 +27,8 @@ export function AssignmentSelector({
         {context.items.map((item) => (
           <option key={item.id} value={item.id}>
             {item.label}
-            {item.legacy ? ` · ${messages.assignmentLegacy}` : ''}
-            {!item.active ? ` · ${messages.assignmentInactive}` : ''}
+            {item.legacy ? `, ${messages.assignmentLegacy}` : ''}
+            {!item.active ? `, ${messages.assignmentInactive}` : ''}
           </option>
         ))}
       </select>

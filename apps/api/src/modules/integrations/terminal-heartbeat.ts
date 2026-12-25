@@ -2,69 +2,54 @@ import { BadRequestException, NotFoundException } from '@nestjs/common';
 import type { Prisma } from '@cueq/database';
 import type { PrismaService } from '../../persistence/prisma.service.js';
 import { assertIntegrationToken } from './credentials/integration-token.js';
-import type { AuditHelper } from '../audit/public.js';
-import { lockTerminalWrites } from '../../platform/transactions/transaction-lock.helper.js';
+import { parseRequest } from '../../platform/http/validation/zod-validation.pipe.js';
 import { TerminalHeartbeatSchema, type TerminalHeartbeatInput } from './terminal-contracts.js';
 
 const MAX_HEARTBEAT_FUTURE_MS = 5 * 60_000;
+const HEARTBEAT_RETENTION_MS = 30 * 86_400_000;
 
-type TerminalHeartbeatDependencies = {
-  prisma: Pick<PrismaService, '$transaction'>;
-  auditHelper: AuditHelper;
-};
-
-/** Records a heartbeat under the terminal write lock after the integration boundary has authenticated it. */
+/**
+ * Records a heartbeat after the integration boundary has authenticated it. The row is its own
+ * record, so there is no audit entry; rows of the same terminal go after 30 days.
+ */
 export async function recordTerminalHeartbeat(
-  dependencies: TerminalHeartbeatDependencies,
+  prisma: Pick<PrismaService, '$transaction'>,
   token: string | string[] | undefined,
   payload: unknown,
 ) {
   assertIntegrationToken(token, 'TERMINAL_GATEWAY_TOKEN', 'dev-terminal-token');
-  const parsed = TerminalHeartbeatSchema.parse(payload) as TerminalHeartbeatInput;
+  const parsed = parseRequest(TerminalHeartbeatSchema, payload) as TerminalHeartbeatInput;
   const observedAt = new Date(parsed.observedAt);
   if (observedAt.getTime() > Date.now() + MAX_HEARTBEAT_FUTURE_MS) {
     throw new BadRequestException('Heartbeat observedAt must not be more than 5 minutes ahead.');
   }
-  const heartbeat = await dependencies.prisma.$transaction(async (tx) => {
-    await lockTerminalWrites(tx, parsed.terminalId);
-    const existingDevice = await tx.terminalDevice.findUnique({
+  const heartbeat = await prisma.$transaction(async (tx) => {
+    const device = await tx.terminalDevice.findUnique({
       where: { terminalId: parsed.terminalId },
     });
-    if (!existingDevice?.isActive) {
+    if (!device?.isActive) {
       throw new NotFoundException('Active terminal device registration not found.');
     }
-    const terminalDevice =
-      existingDevice.lastSeenAt && existingDevice.lastSeenAt > observedAt
-        ? existingDevice
-        : await tx.terminalDevice.update({
-            where: { id: existingDevice.id },
-            data: { lastSeenAt: observedAt, lastErrorCount: parsed.errorCount },
-          });
-    const created = await tx.terminalHeartbeat.create({
+    // The condition keeps a delayed heartbeat from replacing a newer one, without a lock.
+    await tx.terminalDevice.updateMany({
+      where: { id: device.id, OR: [{ lastSeenAt: null }, { lastSeenAt: { lte: observedAt } }] },
+      data: { lastSeenAt: observedAt, lastErrorCount: parsed.errorCount },
+    });
+    await tx.terminalHeartbeat.deleteMany({
+      where: {
+        terminalDeviceId: device.id,
+        observedAt: { lt: new Date(Date.now() - HEARTBEAT_RETENTION_MS) },
+      },
+    });
+    return tx.terminalHeartbeat.create({
       data: {
-        terminalDeviceId: terminalDevice.id,
+        terminalDeviceId: device.id,
         observedAt,
         bufferedRecords: parsed.bufferedRecords,
         errorCount: parsed.errorCount,
         details: (parsed.details ?? null) as Prisma.InputJsonValue,
       },
     });
-    await dependencies.auditHelper.appendAudit(
-      {
-        actorId: 'system:terminal-gateway',
-        action: 'TERMINAL_HEARTBEAT_RECORDED',
-        entityType: 'TerminalHeartbeat',
-        entityId: created.id,
-        after: {
-          terminalId: parsed.terminalId,
-          observedAt: parsed.observedAt,
-          bufferedRecords: parsed.bufferedRecords,
-          errorCount: parsed.errorCount,
-        },
-      },
-      tx,
-    );
-    return created;
   });
   return {
     id: heartbeat.id,

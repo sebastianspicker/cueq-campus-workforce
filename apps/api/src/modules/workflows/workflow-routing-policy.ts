@@ -1,13 +1,6 @@
 /** Defines workflow-type approval and fallback-routing policy. */
 import { Role, WorkflowType } from '@cueq/database';
-
-const TYPE_ROLE_MATRIX: Record<WorkflowType, Role[]> = {
-  [WorkflowType.LEAVE_REQUEST]: [Role.TEAM_LEAD, Role.HR, Role.ADMIN],
-  [WorkflowType.BOOKING_CORRECTION]: [Role.TEAM_LEAD, Role.HR, Role.ADMIN],
-  [WorkflowType.POST_CLOSE_CORRECTION]: [Role.HR, Role.ADMIN],
-  [WorkflowType.SHIFT_SWAP]: [Role.SHIFT_PLANNER, Role.HR, Role.ADMIN],
-  [WorkflowType.OVERTIME_APPROVAL]: [Role.TEAM_LEAD, Role.HR, Role.ADMIN],
-};
+import { isRoleAllowedForType } from '../../application/authorization/request-standing.js';
 
 /** Fallback routing policies created when a workflow type has no active persisted policy. */
 export const DEFAULT_POLICIES: Record<
@@ -40,11 +33,6 @@ export const DEFAULT_POLICIES: Record<
     maxDelegationDepth: 5,
   },
 };
-
-/** Checks the explicit approver-role matrix for one workflow type. */
-export function isRoleAllowedForType(role: Role, type: WorkflowType): boolean {
-  return TYPE_ROLE_MATRIX[type].includes(role);
-}
 
 /** Checks whether a role can approve every supported workflow type. */
 export function isRoleAllowedForAllWorkflowTypes(role: Role): boolean {

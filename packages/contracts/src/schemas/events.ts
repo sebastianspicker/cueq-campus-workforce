@@ -4,26 +4,15 @@ import { DateTimeSchema, IdSchema } from './common.js';
 
 export const DomainEventTypeSchema = z.enum([
   'booking.created',
+  'booking.ended',
+  'booking.updated',
   'closing.completed',
   'export.ready',
   'violation.detected',
 ]);
 export type DomainEventType = z.infer<typeof DomainEventTypeSchema>;
 
-export const DomainEventEnvelopeSchema = z.object({
-  eventId: IdSchema,
-  eventType: DomainEventTypeSchema,
-  timestamp: DateTimeSchema,
-  version: z.number().int().positive(),
-  source: z.string(),
-  aggregateType: z.string(),
-  aggregateId: IdSchema,
-  payload: z.record(z.string(), z.unknown()),
-});
-export type DomainEventEnvelope = z.infer<typeof DomainEventEnvelopeSchema>;
-
 export const OutboxStatusSchema = z.enum(['PENDING', 'FAILED', 'DELIVERED', 'SKIPPED']);
-export type OutboxStatus = z.infer<typeof OutboxStatusSchema>;
 
 export const OutboxEventSchema = z.object({
   id: IdSchema,
@@ -37,8 +26,9 @@ export const OutboxEventSchema = z.object({
   lastError: z.string().nullable(),
   processedAt: DateTimeSchema.nullable(),
   createdAt: DateTimeSchema,
+  /** The newest failed delivery: which webhook did not take the event, and why. */
+  lastFailure: z.object({ endpointName: z.string(), error: z.string().nullable() }).nullable(),
 });
-export type OutboxEvent = z.infer<typeof OutboxEventSchema>;
 
 export const CreateWebhookEndpointSchema = z
   .object({
@@ -47,7 +37,8 @@ export const CreateWebhookEndpointSchema = z
     subscribedEvents: z.array(DomainEventTypeSchema).min(1),
   })
   .strict();
-export type CreateWebhookEndpoint = z.infer<typeof CreateWebhookEndpointSchema>;
+
+export const UpdateWebhookEndpointSchema = z.object({ isActive: z.boolean() }).strict();
 
 export const WebhookEndpointSchema = z.object({
   id: IdSchema,
@@ -61,8 +52,12 @@ export const WebhookEndpointSchema = z.object({
 });
 export type WebhookEndpoint = z.infer<typeof WebhookEndpointSchema>;
 
+/** The answer to registering an endpoint and to renewing its secret; shown this once. */
+export const WebhookEndpointWithSecretSchema = WebhookEndpointSchema.extend({
+  signingSecret: z.string(),
+});
+
 export const WebhookDeliveryStatusSchema = z.enum(['PENDING', 'SUCCESS', 'FAILED']);
-export type WebhookDeliveryStatus = z.infer<typeof WebhookDeliveryStatusSchema>;
 
 export const WebhookDeliverySchema = z.object({
   id: IdSchema,
@@ -76,17 +71,24 @@ export const WebhookDeliverySchema = z.object({
   deliveredAt: DateTimeSchema.nullable(),
   createdAt: DateTimeSchema,
 });
-export type WebhookDelivery = z.infer<typeof WebhookDeliverySchema>;
 
 export const OutboxQuerySchema = z.object({
   status: OutboxStatusSchema.optional(),
 });
-export type OutboxQuery = z.infer<typeof OutboxQuerySchema>;
 
 export const DeliveryQuerySchema = z.object({
   eventId: IdSchema.optional(),
 });
-export type DeliveryQuery = z.infer<typeof DeliveryQuerySchema>;
+
+/** Without ids every event that has used up its attempts is put back. */
+export const RequeueOutboxEventsSchema = z
+  .object({ eventIds: z.array(IdSchema).min(1).max(500).optional() })
+  .strict();
+
+export const RequeueOutboxEventsResultSchema = z.object({
+  requeued: z.number().int().nonnegative(),
+});
+export type RequeueOutboxEventsResult = z.infer<typeof RequeueOutboxEventsResultSchema>;
 
 export const WebhookDispatchAcceptedSchema = z.object({
   jobId: IdSchema,
@@ -106,3 +108,4 @@ export const WebhookDispatchJobSchema = z.object({
   completedAt: DateTimeSchema.nullable(),
   failureCode: z.enum(['WORKER_INTERRUPTED']).nullable(),
 });
+export type WebhookDispatchJob = z.infer<typeof WebhookDispatchJobSchema>;

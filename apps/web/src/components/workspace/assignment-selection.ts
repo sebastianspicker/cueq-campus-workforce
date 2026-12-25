@@ -16,3 +16,17 @@ export function chooseAssignment(
   const active = items.filter((item) => item.active);
   return active.length === 1 ? (active[0]?.id ?? null) : null;
 }
+
+const ABOUT_ONE_APPOINTMENT = ['dashboard', 'bookings', 'leave', 'team-calendar', 'approvals'];
+/** Planning screens also manage whole units; employees only see their own duty there. */
+const OWN_FOR_EMPLOYEES = ['roster', 'oncall'];
+
+/** Whether the page shows or sends nothing without a chosen appointment. */
+export function needsAssignment(pathname: string, locale: string, role: string | null): boolean {
+  const page = pathname.startsWith(`/${locale}/`) ? pathname.split('/')[2] : undefined;
+  if (!page) return false;
+  return (
+    ABOUT_ONE_APPOINTMENT.includes(page) ||
+    (role === 'EMPLOYEE' && OWN_FOR_EMPLOYEES.includes(page))
+  );
+}

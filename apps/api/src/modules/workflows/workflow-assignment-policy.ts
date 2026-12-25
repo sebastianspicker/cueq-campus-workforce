@@ -1,12 +1,13 @@
 /** Owns persisted workflow-policy resolution and versioning behind the routing lock. */
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import type { Prisma, WorkflowPolicy } from '@cueq/database';
 import type { WorkflowType } from '@cueq/database';
 import type { WorkflowPolicyUpsert } from '@cueq/contracts';
 import type { PrismaService } from '../../persistence/prisma.service.js';
 import type { AuditHelper } from '../audit/public.js';
 import { lockPolicyWritesExclusive } from '../../platform/transactions/transaction-lock.helper.js';
-import { DEFAULT_POLICIES, isRoleAllowedForType } from './workflow-routing-policy.js';
+import { isRoleAllowedForType } from '../../application/authorization/request-standing.js';
+import { DEFAULT_POLICIES } from './workflow-routing-policy.js';
 
 /**
  * Advisory-lock scope for workflow routing. Routing/escalation take it shared, policy and delegation
@@ -87,20 +88,24 @@ export async function upsertWorkflowPolicy(
     );
   }
 
-  const now = new Date();
-  const activeFrom = payload.activeFrom ? new Date(payload.activeFrom) : now;
-  // Readers take the newest open row immediately; scheduled activation is not supported.
-  if (activeFrom > now) {
-    throw new BadRequestException('activeFrom must not be in the future.');
-  }
-
   return prisma.$transaction(async (tx) => {
     await lockPolicyWritesExclusive(tx, WORKFLOW_ROUTING_LOCK_SCOPE);
+    // One instant ends the old version and starts the new one, taken in the order of the changes.
+    const now = new Date();
 
     const previous = await tx.workflowPolicy.findMany({
       where: { type, activeTo: null },
       orderBy: { activeFrom: 'desc' },
     });
+    if (
+      payload.expectedPolicyId !== undefined &&
+      payload.expectedPolicyId !== (previous[0]?.id ?? null)
+    ) {
+      throw new ConflictException({
+        code: 'WORKFLOW_POLICY_CHANGED',
+        message: 'Someone else changed this rule in the meantime. Reload it and try again.',
+      });
+    }
 
     await tx.workflowPolicy.updateMany({
       where: { type, activeTo: null },
@@ -113,7 +118,7 @@ export async function upsertWorkflowPolicy(
         escalationDeadlineHours: payload.escalationDeadlineHours,
         escalationRoles: payload.escalationRoles,
         maxDelegationDepth: payload.maxDelegationDepth,
-        activeFrom,
+        activeFrom: now,
       },
     });
 

@@ -2,7 +2,6 @@ import { DEFAULT_LEAVE_RULE } from '@cueq/policy';
 import { describe, expect, it } from 'vitest';
 import {
   calculateLeaveLedger,
-  calculateProratedMonthlyTarget,
   parseDateOnly,
   parseDateOrDateTime,
   parseIsoDateTime,
@@ -10,44 +9,6 @@ import {
 } from './index.js';
 
 describe('absence calculations through the public domain API', () => {
-  it.each([
-    {
-      name: 'excludes weekends, holidays, duplicate coverage, and out-of-month segments',
-      input: {
-        month: '2026-03',
-        actualHours: 166,
-        transitionAdjustmentHours: -2,
-        holidayDates: ['2026-03-03'],
-        segments: [
-          { from: '2026-02-01', to: '2026-03-31', weeklyHours: 40 },
-          { from: '2026-03-10', to: '2026-04-10', weeklyHours: 20 },
-          { from: '2026-04-01', to: '2026-04-05', weeklyHours: 40 },
-        ],
-      },
-      expected: { proratedTargetHours: 166, deltaHours: 0, violations: [] },
-    },
-    {
-      name: 'reports negative segments without adding their target hours',
-      input: {
-        month: '2026-03',
-        actualHours: 0,
-        segments: [{ from: '2026-03-01', to: '2026-03-31', weeklyHours: -1 }],
-      },
-      expected: {
-        proratedTargetHours: 0,
-        deltaHours: 0,
-        violations: [
-          {
-            code: 'NEGATIVE_WEEKLY_HOURS',
-            message: 'Segment 2026-03-01 - 2026-03-31 has negative weekly hours.',
-          },
-        ],
-      },
-    },
-  ])('$name', ({ input, expected }) => {
-    expect(calculateProratedMonthlyTarget(input)).toEqual(expected);
-  });
-
   it('allocates usage to carry-over before entitlement, applies cutoff, and ignores other years', () => {
     expect(
       calculateLeaveLedger({
@@ -71,8 +32,10 @@ describe('absence calculations through the public domain API', () => {
       carriedOverDays: 5,
       forfeitedDays: 3,
       usedDays: 4,
+      plannedDays: 2,
       carriedOverUsedDays: 2,
       carriedOverRemainingDays: 0,
+      carryOverDeadline: '2026-03-31',
       currentYearUsedDays: 2,
       adjustmentsDays: 1,
       remainingDays: 29,
@@ -145,9 +108,35 @@ describe('calendar parsing contracts exported by the domain root', () => {
         },
         { ...DEFAULT_LEAVE_RULE, proRataOnEntry, proRataOnExit },
       ).entitlementDays;
-    expect(entitlement(true, true)).toBe(7.5);
-    expect(entitlement(true, false)).toBe(22.5);
+    expect(entitlement(true, true)).toBe(8);
+    expect(entitlement(true, false)).toBe(23);
     expect(entitlement(false, true)).toBe(15);
     expect(entitlement(false, false)).toBe(30);
+  });
+});
+
+describe('entry and exit during a year', () => {
+  const entitlement = (employmentStartDate: string, employmentEndDate?: string) =>
+    calculateLeaveLedger({
+      year: 2026,
+      asOfDate: '2026-12-31',
+      workTimeModelWeeklyHours: 39.83,
+      employmentStartDate,
+      employmentEndDate,
+    }).entitlementDays;
+
+  it.each([
+    // Nine full months give 22.5 days; half a day is rounded up.
+    { from: '2026-03-15', days: 23 },
+    // Eleven full months give 27.5 days.
+    { from: '2026-01-02', days: 28 },
+    // Two full months give 5 days.
+    { from: '2026-11-01', days: 5 },
+    { from: '2026-01-31', to: '2026-02-01', days: 0 },
+    // One full month gives 2.5 days.
+    { from: '2026-01-31', to: '2026-02-28', days: 3 },
+    { from: '2026-01-01', to: '2026-04-29', days: 8 },
+  ])('grants a twelfth per full month from $from', ({ from, to, days }) => {
+    expect(entitlement(from, to)).toBe(days);
   });
 });

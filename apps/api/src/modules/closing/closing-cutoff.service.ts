@@ -1,6 +1,7 @@
 /** Schedules automatic progression of eligible monthly closing periods. */
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
+import { assertClosingSettings } from './closing-config.js';
 import { ClosingDomainService } from './closing-domain.service.js';
 
 /**
@@ -8,12 +9,16 @@ import { ClosingDomainService } from './closing-domain.service.js';
  * The domain service owns the idempotent transition and cutoff policy.
  */
 @Injectable()
-export class ClosingCutoffService {
+export class ClosingCutoffService implements OnModuleInit {
   private readonly logger = new Logger(ClosingCutoffService.name);
 
   constructor(
     @Inject(ClosingDomainService) private readonly closingService: ClosingDomainService,
   ) {}
+
+  onModuleInit() {
+    assertClosingSettings();
+  }
 
   @Cron(CronExpression.EVERY_HOUR)
   async runHourlyCutoff() {

@@ -2,12 +2,14 @@ import { BadRequestException, ConflictException } from '@nestjs/common';
 import { z } from 'zod';
 import type { PrismaService } from '../../persistence/prisma.service.js';
 import { LONG_TRANSACTION_OPTIONS } from '../../platform/transactions/transaction-options.js';
+import { parseRequest } from '../../platform/http/validation/zod-validation.pipe.js';
 import { assertIntegrationToken } from './credentials/integration-token.js';
 import type { AuditHelper } from '../audit/public.js';
 import type { HrMasterProviderPort } from './hr-master-provider.port.js';
 import {
   finalizeHrImportRun,
   reconcileHrImportRows,
+  type HrImportDependencies,
   type HrImportRunSummary,
 } from './hr-import-reconciliation.helper.js';
 import {
@@ -19,21 +21,22 @@ import {
 
 const MAX_HR_IMPORT_CSV_BYTES = 2_000_000;
 const HR_IMPORT_ADVISORY_LOCK_NAMESPACE = 1_138_425_457;
-const HrImportPayloadSchema = z.object({
+export const HrImportPayloadSchema = z.object({
   source: z.enum(['FILE', 'API']).default('FILE'),
   sourceFile: z.string().optional(),
   csv: z.string().max(MAX_HR_IMPORT_CSV_BYTES).optional(),
 });
 
-type HrImportDependencies = {
+type HrImportRunDependencies = Omit<HrImportDependencies, 'auditHelper'> & {
   prisma: PrismaService;
   provider: HrMasterProviderPort;
   auditHelper: AuditHelper;
 };
 
 async function importRowsInTransaction(
-  dependencies: HrImportDependencies,
+  dependencies: HrImportRunDependencies,
   validatedRows: ValidatedHrImportRow[],
+  feed: ReadonlySet<string>,
   baseSummary: HrImportRunSummary,
 ) {
   return dependencies.prisma.$transaction(async (tx) => {
@@ -47,33 +50,82 @@ async function importRowsInTransaction(
         retryable: true,
       });
     }
-    const result = await reconcileHrImportRows(tx, validatedRows);
+    const result = await reconcileHrImportRows(tx, dependencies, validatedRows, feed);
+    const issues = [...baseSummary.issues, ...result.issues];
     return finalizeHrImportRun(
       dependencies.auditHelper,
       {
         ...baseSummary,
-        createdRows: result.createdRows,
-        updatedRows: result.updatedRows,
-        skippedRows: 0,
-        errorCount: 0,
-        errors: [],
+        ...result,
+        skippedRows: baseSummary.skippedRows + result.skippedRows,
+        errorCount: issues.length,
+        errors: issues.map((issue) => issue.message),
+        issues,
       },
       tx,
     );
   }, LONG_TRANSACTION_OPTIONS);
 }
 
+/** An accepted request that breaks leaves a run behind, or readiness keeps showing the last good one. */
+function recordFailedRun(
+  dependencies: HrImportRunDependencies,
+  baseSummary: HrImportRunSummary,
+  error: unknown,
+) {
+  const message = error instanceof Error ? error.message : 'Unknown HR import error';
+  return dependencies.prisma.$transaction((tx) =>
+    finalizeHrImportRun(
+      dependencies.auditHelper,
+      {
+        ...baseSummary,
+        errorCount: baseSummary.issues.length + 1,
+        errors: [...baseSummary.errors, message],
+      },
+      tx,
+    ),
+  );
+}
+
+function isImportInProgress(error: ConflictException): boolean {
+  const response = error.getResponse();
+  return (
+    typeof response === 'object' && 'code' in response && response.code === 'HR_IMPORT_IN_PROGRESS'
+  );
+}
+
 export async function runHrImport(
-  dependencies: HrImportDependencies,
+  dependencies: HrImportRunDependencies,
   token: string | string[] | undefined,
   payload: unknown,
 ) {
   assertIntegrationToken(token, 'HR_IMPORT_TOKEN', 'dev-hr-token');
-  const parsedPayload = HrImportPayloadSchema.parse(payload);
+  const parsedPayload = parseRequest(HrImportPayloadSchema, payload);
+  const emptySummary: HrImportRunSummary = {
+    source: parsedPayload.source,
+    sourceFile: parsedPayload.sourceFile ?? null,
+    totalRows: 0,
+    createdRows: 0,
+    updatedRows: 0,
+    unchangedRows: 0,
+    skippedRows: 0,
+    errorCount: 0,
+    errors: [],
+    issues: [],
+    termsAppended: [],
+    reviewRequired: [],
+    missingFromFeed: { count: 0, externalIds: [] },
+    supervisorsWithoutApprovalRole: [],
+  };
 
   let rows: ParsedHrImportRow[] = [];
   if (parsedPayload.source === 'API') {
-    rows = await dependencies.provider.fetchMasterRecords();
+    try {
+      rows = await dependencies.provider.fetchMasterRecords();
+    } catch (error) {
+      await recordFailedRun(dependencies, emptySummary, error);
+      throw error;
+    }
   } else {
     try {
       rows = parseHrImportCsv(parsedPayload.csv ?? '');
@@ -83,40 +135,39 @@ export async function runHrImport(
       );
     }
   }
+  if (rows.length === 0) {
+    throw new BadRequestException({
+      code: 'HR_IMPORT_EMPTY',
+      message: 'The HR data contains no records. Send a file with at least one person.',
+    });
+  }
 
-  const { rows: validatedRows, errors } = validateHrImportRows(rows);
-  const baseSummary: HrImportRunSummary = {
-    source: parsedPayload.source,
-    sourceFile: parsedPayload.sourceFile ?? null,
-    totalRows: rows.length,
-    createdRows: 0,
-    updatedRows: 0,
-    skippedRows: rows.length - validatedRows.length,
-    errorCount: errors.length,
-    errors,
-  };
-  if (errors.length > 0) {
+  const { rows: validatedRows, issues, errors } = validateHrImportRows(rows);
+  if (validatedRows.length === 0) {
     throw new BadRequestException({
       code: 'HR_IMPORT_VALIDATION_FAILED',
       message: 'HR import payload validation failed.',
       errors,
     });
   }
+  const baseSummary: HrImportRunSummary = {
+    ...emptySummary,
+    totalRows: rows.length,
+    skippedRows: rows.length - validatedRows.length,
+    errorCount: issues.length,
+    errors,
+    issues,
+  };
+  const feed = new Set(rows.map((row) => row.externalId));
 
   try {
-    return await importRowsInTransaction(dependencies, validatedRows, baseSummary);
+    return await importRowsInTransaction(dependencies, validatedRows, feed, baseSummary);
   } catch (error) {
-    if (error instanceof ConflictException) throw error;
-    return dependencies.prisma.$transaction((tx) =>
-      finalizeHrImportRun(
-        dependencies.auditHelper,
-        {
-          ...baseSummary,
-          errorCount: 1,
-          errors: [error instanceof Error ? error.message : 'Unknown HR import error'],
-        },
-        tx,
-      ),
-    );
+    if (!(error instanceof ConflictException)) {
+      return recordFailedRun(dependencies, baseSummary, error);
+    }
+    // The other import records its own run; every other conflict is this one's failure.
+    if (!isImportInProgress(error)) await recordFailedRun(dependencies, baseSummary, error);
+    throw error;
   }
 }

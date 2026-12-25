@@ -1,19 +1,14 @@
-import { parseRequest } from '../../platform/http/validation/zod-validation.pipe.js';
 /** Native personnel self-service and authorized directory routes. */
 import { Body, Controller, Get, Inject, Param, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { CreatePersonnelRelationshipSchema } from '@cueq/contracts';
 import type { AuthenticatedIdentity } from '../../platform/auth/auth.types.js';
 import { Authenticated } from '../../platform/auth/decorators/authenticated.decorator.js';
 import { CurrentUser } from '../../platform/auth/decorators/current-user.decorator.js';
 import { ParseCuidPipe } from '../../platform/http/validation/parse-cuid.pipe.js';
-import { PrismaService } from '../../persistence/prisma.service.js';
-import { lockPersonWrites } from '../../platform/transactions/transaction-lock.helper.js';
-import { AuditHelper } from '../audit/public.js';
 import { PersonHelper } from './person.helper.js';
 import { PersonnelQueryService } from './personnel-query.service.js';
 import { ProfileChangesService } from './profile-changes.service.js';
-import { assertPersonnelScope } from './personnel-scope.js';
+import { PersonnelRelationshipsService } from './personnel-relationships.service.js';
 
 @ApiTags('personnel')
 @ApiBearerAuth()
@@ -23,8 +18,8 @@ export class PersonnelController {
     @Inject(PersonHelper) private readonly people: PersonHelper,
     @Inject(PersonnelQueryService) private readonly queries: PersonnelQueryService,
     @Inject(ProfileChangesService) private readonly changes: ProfileChangesService,
-    @Inject(PrismaService) private readonly prisma: PrismaService,
-    @Inject(AuditHelper) private readonly audit: AuditHelper,
+    @Inject(PersonnelRelationshipsService)
+    private readonly relations: PersonnelRelationshipsService,
   ) {}
 
   @Get()
@@ -90,30 +85,16 @@ export class PersonnelController {
   @Post('relationships')
   @Authenticated()
   async createRelationship(@CurrentUser() user: AuthenticatedIdentity, @Body() body: unknown) {
-    const actor = await this.people.personForUser(user);
-    const input = parseRequest(CreatePersonnelRelationshipSchema, body);
-    return this.prisma.$transaction(async (tx) => {
-      await lockPersonWrites(tx, [input.subjectPersonId, input.relatedPersonId]);
-      await assertPersonnelScope(tx, actor.id, 'personnel.manage', input.subjectPersonId);
-      await assertPersonnelScope(tx, actor.id, 'personnel.read', input.relatedPersonId);
-      const relationship = await tx.personnelRelationship.create({
-        data: {
-          ...input,
-          effectiveFrom: new Date(input.effectiveFrom),
-          effectiveTo: input.effectiveTo ? new Date(input.effectiveTo) : null,
-        },
-      });
-      await this.audit.appendAudit(
-        {
-          actorId: actor.id,
-          action: 'PERSONNEL_RELATIONSHIP_CREATED',
-          entityType: 'PersonnelRelationship',
-          entityId: relationship.id,
-          after: { kind: input.kind },
-        },
-        tx,
-      );
-      return relationship;
-    });
+    return this.relations.create((await this.people.personForUser(user)).id, body);
+  }
+
+  @Post('relationships/:id/end')
+  @Authenticated()
+  async endRelationship(
+    @CurrentUser() user: AuthenticatedIdentity,
+    @Param('id', ParseCuidPipe) id: string,
+    @Body() body: unknown,
+  ) {
+    return this.relations.end((await this.people.personForUser(user)).id, id, body);
   }
 }

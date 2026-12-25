@@ -1,6 +1,6 @@
 /** Queries eligible bookings and evaluates roster plan-versus-actual coverage. */
-import { TimeTypeCategory } from '@cueq/database';
-import { evaluatePlanVsActualCoverage } from '@cueq/domain';
+import type { TimeTypeCategory } from '@cueq/database';
+import { evaluatePlanVsActualCoverage, WORKING_TIME_CATEGORIES } from '@cueq/domain';
 import type { PrismaService } from '../../persistence/prisma.service.js';
 import { appointmentCoversOrganizationUnit } from './appointment-eligibility.js';
 
@@ -26,11 +26,27 @@ export type PlanVsActualBooking = {
   timeType: { category: TimeTypeCategory };
 };
 
+/** The time a roster's shifts take: the last night of a period ends after the period. */
+export function rosterWindow(roster: {
+  periodStart: Date;
+  periodEnd: Date;
+  shifts: Array<{ startTime: Date; endTime: Date }>;
+}) {
+  return {
+    from: roster.periodStart,
+    to: roster.shifts.reduce(
+      (latest, shift) => (shift.endTime > latest ? shift.endTime : latest),
+      roster.periodEnd,
+    ),
+  };
+}
+
 /** Query eligible work bookings through the supplied client and evaluate roster coverage. */
 export async function buildRosterPlanVsActual(
   db: Pick<PrismaService, 'booking'>,
   roster: RosterWithPlanShifts,
 ) {
+  const window = rosterWindow(roster);
   const bookings = await db.booking.findMany({
     where: {
       assignment: {
@@ -38,22 +54,17 @@ export async function buildRosterPlanVsActual(
           some: {
             organizationUnitId: roster.organizationUnitId,
             AND: [
-              { OR: [{ effectiveFrom: null }, { effectiveFrom: { lt: roster.periodEnd } }] },
-              { OR: [{ effectiveTo: null }, { effectiveTo: { gt: roster.periodStart } }] },
+              { OR: [{ effectiveFrom: null }, { effectiveFrom: { lt: window.to } }] },
+              { OR: [{ effectiveTo: null }, { effectiveTo: { gt: window.from } }] },
             ],
           },
         },
       },
       timeType: {
-        category: {
-          in: [TimeTypeCategory.WORK, TimeTypeCategory.DEPLOYMENT],
-        },
+        category: { in: [...WORKING_TIME_CATEGORIES] },
       },
-      startTime: { lt: roster.periodEnd },
-      OR: [
-        { endTime: { gt: roster.periodStart } },
-        { endTime: null, startTime: { gte: roster.periodStart } },
-      ],
+      startTime: { lt: window.to },
+      OR: [{ endTime: { gt: window.from } }, { endTime: null, startTime: { gte: window.from } }],
     },
     select: {
       personId: true,
@@ -67,8 +78,8 @@ export async function buildRosterPlanVsActual(
           terms: {
             where: {
               AND: [
-                { OR: [{ effectiveFrom: null }, { effectiveFrom: { lt: roster.periodEnd } }] },
-                { OR: [{ effectiveTo: null }, { effectiveTo: { gt: roster.periodStart } }] },
+                { OR: [{ effectiveFrom: null }, { effectiveFrom: { lt: window.to } }] },
+                { OR: [{ effectiveTo: null }, { effectiveTo: { gt: window.from } }] },
               ],
             },
             orderBy: [{ effectiveFrom: { sort: 'asc', nulls: 'first' } }, { id: 'asc' }],
@@ -93,7 +104,6 @@ export async function buildRosterPlanVsActual(
       booking.assignment,
       roster.organizationUnitId,
       booking.startTime,
-      booking.endTime ?? undefined,
     );
   });
   return buildRosterPlanVsActualFromBookings(roster, eligibleBookings);

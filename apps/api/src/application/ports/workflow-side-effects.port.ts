@@ -5,6 +5,7 @@ import type { WorkflowAction } from '@cueq/contracts';
 export const ABSENCE_WORKFLOW_EFFECTS_PORT = Symbol('ABSENCE_WORKFLOW_EFFECTS_PORT');
 export const ATTENDANCE_WORKFLOW_EFFECTS_PORT = Symbol('ATTENDANCE_WORKFLOW_EFFECTS_PORT');
 export const SCHEDULING_WORKFLOW_EFFECTS_PORT = Symbol('SCHEDULING_WORKFLOW_EFFECTS_PORT');
+export const CLOSING_WORKFLOW_EFFECTS_PORT = Symbol('CLOSING_WORKFLOW_EFFECTS_PORT');
 
 interface WorkflowEffectDecision {
   id: string;
@@ -34,6 +35,10 @@ export interface AbsenceWorkflowEffectsPort {
 
 export interface AttendanceWorkflowEffectsPort {
   validateWorkflowPreApproval(input: WorkflowPreApprovalInput): Promise<void>;
+  applyWorkflowEffect(input: WorkflowEffectInput): Promise<void>;
+}
+
+export interface ClosingWorkflowEffectsPort {
   applyWorkflowEffect(input: WorkflowEffectInput): Promise<void>;
 }
 

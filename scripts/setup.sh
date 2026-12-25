@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Prepares a disposable local development environment: dependencies, PostgreSQL,
-# Prisma generation, migrations/schema setup, and the documented synthetic baseline.
+# Prisma generation, and migrations. Seeding is a separate command.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib.sh
 source "${SCRIPT_DIR}/lib.sh"
 
-export DATABASE_URL="${DATABASE_URL:-postgresql://cueq:cueq_dev_password@localhost:5433/cueq?schema=public}"
+# An exported value wins over .env, which wins over the local Compose default.
+DATABASE_URL="$(node --env-file-if-exists="${SCRIPT_DIR}/../.env" -p "process.env.DATABASE_URL || 'postgresql://cueq:cueq_dev_password@localhost:5433/cueq?schema=public'")"
+export DATABASE_URL
 COMPOSE_CMD="$(docker_compose_cmd)"
 
 echo "Installing dependencies from pnpm-lock.yaml..."
@@ -19,10 +21,8 @@ fi
 
 if [[ "${SKIP_DOCKER:-0}" != "1" ]]; then
   echo "Starting Docker services..."
-  if ${COMPOSE_CMD} up -d; then
-    echo "Waiting for PostgreSQL..."
-    sleep 3
-  else
+  # --wait returns only once the health check passes; a new volume takes longer to initialise.
+  if ! ${COMPOSE_CMD} up -d --wait; then
     echo "Warning: Docker services could not be started. Continuing with the existing DATABASE_URL target."
   fi
 fi

@@ -1,28 +1,38 @@
-/** Validates and classifies time intervals before minute accounting and rule evaluation. */
-import { compareIsoInstants } from '../calendar/instant.js';
-import { overlapExists } from '../intervals/overlap.js';
+/** Validates and classifies time intervals before rule evaluation. */
 import { toViolation } from '../rule-outcomes/violation.js';
 import type { RuleViolation } from '../types.js';
-import { isWorkIntervalType } from './surcharge.js';
+import { isWorkingTimeCategory } from '../constants.js';
 import type { TimeRuleInterval } from './types.js';
+import type { WorkInterval } from './work-periods.js';
 
-export interface ClassifiedIntervals {
-  workIntervals: TimeRuleInterval[];
-  pauseIntervals: TimeRuleInterval[];
+type TimeSpan = Pick<WorkInterval, 'startMs' | 'endMs'>;
+
+/** Takes booked pauses out of a work interval that contains them. */
+function withoutPauses(work: WorkInterval, pauses: readonly TimeSpan[]): WorkInterval[] {
+  const parts: WorkInterval[] = [];
+  let { startMs } = work;
+  for (const pause of pauses) {
+    if (pause.endMs <= startMs || pause.startMs >= work.endMs) continue;
+    if (pause.startMs > startMs) parts.push({ ...work, startMs, endMs: pause.startMs });
+    startMs = pause.endMs;
+  }
+  if (startMs < work.endMs) parts.push({ ...work, startMs });
+  return parts;
 }
 
-/** Partition valid work and pause intervals while recording invalid ranges as violations. */
-export function classifyIntervals(
-  sortedIntervals: TimeRuleInterval[],
+/**
+ * Returns the sorted work intervals without booked pauses and records invalid ranges and overlaps
+ * as violations.
+ */
+export function classifyWorkIntervals(
+  intervals: readonly TimeRuleInterval[],
   violations: RuleViolation[],
-): ClassifiedIntervals {
-  const workIntervals: TimeRuleInterval[] = [];
-  const pauseIntervals: TimeRuleInterval[] = [];
-
-  for (const interval of sortedIntervals) {
-    const startMs = new Date(interval.start).getTime();
-    const endMs = new Date(interval.end).getTime();
-
+): WorkInterval[] {
+  const work: WorkInterval[] = [];
+  const pauses: TimeSpan[] = [];
+  for (const interval of intervals) {
+    const startMs = Date.parse(interval.start);
+    const endMs = Date.parse(interval.end);
     if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs <= startMs) {
       violations.push(
         toViolation({
@@ -31,40 +41,32 @@ export function classifyIntervals(
           context: { start: interval.start, end: interval.end, type: interval.type },
         }),
       );
-    } else if (isWorkIntervalType(interval.type)) {
-      workIntervals.push(interval);
-    } else if (interval.type === 'PAUSE') {
-      pauseIntervals.push(interval);
+    } else if (isWorkingTimeCategory(interval.type)) {
+      work.push({ startMs, endMs, isDeployment: interval.type === 'DEPLOYMENT' });
+    } else {
+      pauses.push({ startMs, endMs });
     }
   }
-
-  return { workIntervals, pauseIntervals };
-}
-
-/** Merge sorted overlapping intervals so later accounting cannot double-count minutes. */
-export function mergeWorkIntervals(intervals: TimeRuleInterval[]): TimeRuleInterval[] {
-  const merged: TimeRuleInterval[] = [];
-
-  for (const interval of intervals) {
-    const previous = merged.at(-1);
-    if (!previous || compareIsoInstants(previous.end, interval.start) <= 0) {
-      merged.push(interval);
-    } else if (compareIsoInstants(interval.end, previous.end) > 0) {
-      previous.end = interval.end;
+  work.sort((left, right) => left.startMs - right.startMs);
+  // Compared with the interval reaching furthest, not only the previous one, which it may cover.
+  let longest: WorkInterval | undefined;
+  for (const next of work) {
+    if (longest && longest.endMs > next.startMs) {
+      violations.push(
+        toViolation({
+          code: 'OVERLAP',
+          message: 'Booking intervals overlap in time.',
+          context: {
+            currentStart: new Date(longest.startMs).toISOString(),
+            currentEnd: new Date(longest.endMs).toISOString(),
+            nextStart: new Date(next.startMs).toISOString(),
+            nextEnd: new Date(next.endMs).toISOString(),
+          },
+        }),
+      );
     }
+    if (!longest || next.endMs > longest.endMs) longest = next;
   }
-
-  return merged;
-}
-
-/** Translate raw work-interval overlaps into normalized domain violations. */
-export function addOverlapViolations(
-  workIntervals: TimeRuleInterval[],
-  violations: RuleViolation[],
-): void {
-  for (const issue of overlapExists(workIntervals.map(({ start, end }) => ({ start, end })))) {
-    violations.push(
-      toViolation({ code: 'OVERLAP', message: issue.message, context: issue.context }),
-    );
-  }
+  pauses.sort((left, right) => left.startMs - right.startMs);
+  return work.flatMap((interval) => withoutPauses(interval, pauses));
 }

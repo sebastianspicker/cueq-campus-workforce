@@ -151,3 +151,12 @@ describe('project allocation release', () => {
     expect(tx.projectTimeAllocation.update).not.toHaveBeenCalled();
   });
 });
+
+describe('two people booking time on one project', () => {
+  it('take the project lock shared, so neither is refused', async () => {
+    const { service, tx } = setup();
+    await service.allocate(ids.actor, payload);
+    const statements = tx.$queryRaw.mock.calls.map((call) => String(call[0]));
+    expect(statements.some((sql) => sql.includes('pg_advisory_xact_lock_shared'))).toBe(true);
+  });
+});

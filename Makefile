@@ -87,10 +87,6 @@ test: ## Run each workspace's default test script
 db-generate: ## Generate Prisma client from schema
 	$(SCRIPTS)/pnpm.sh db:generate
 
-.PHONY: db-push
-db-push: ## Push schema to database (development)
-	$(SCRIPTS)/pnpm.sh db:push
-
 .PHONY: db-migrate
 db-migrate: ## Run database migrations
 	$(SCRIPTS)/pnpm.sh db:migrate

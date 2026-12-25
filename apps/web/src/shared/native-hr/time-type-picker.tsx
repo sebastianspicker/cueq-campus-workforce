@@ -1,15 +1,19 @@
 'use client';
 
-import { useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import { TimeTypeListSchema, type TimeType } from '@cueq/contracts';
 import { FormField } from '../../components/FormField';
 import { PickerStatus } from './picker-status';
 import { useNativeResource } from './use-native-resource';
 
-function timeTypeName(type: TimeType, locale: string) {
-  const name = locale === 'en' && type.nameEn ? type.nameEn : type.name;
-  return `${name} (${type.code})`;
+const nameOf = (type: TimeType, locale: string) =>
+  locale === 'en' && type.nameEn ? type.nameEn : type.name;
+
+/** The code only where two kinds have the same name. */
+export function timeTypeLabel(type: TimeType, types: TimeType[], locale: string): string {
+  const name = nameOf(type, locale);
+  const isUnique = types.every((other) => other.id === type.id || nameOf(other, locale) !== name);
+  return isUnique ? name : `${name} (${type.code})`;
 }
 
 export function TimeTypePicker({
@@ -28,12 +32,10 @@ export function TimeTypePicker({
 }) {
   const t = useTranslations('pages.nativeHr');
   const locale = useLocale();
-  const [manual, setManual] = useState(false);
   const resource = useNativeResource('/v1/time-types', TimeTypeListSchema);
   const types = resource.data ?? [];
   // Without a readable catalogue the user can still type the ID.
-  const fallback = resource.phase !== 'loading' && (resource.phase !== 'ready' || !types.length);
-  const showManual = manual || fallback;
+  const showManual = resource.phase === 'restricted';
   return (
     <div>
       <FormField label={label} required={required}>
@@ -56,21 +58,12 @@ export function TimeTypePicker({
             ) : null}
             {types.map((type) => (
               <option key={type.id} value={type.id}>
-                {timeTypeName(type, locale)}
+                {timeTypeLabel(type, types, locale)}
               </option>
             ))}
           </select>
         )}
       </FormField>
-      {fallback ? null : (
-        <button
-          type="button"
-          className="cq-btn-ghost cq-btn-sm"
-          onClick={() => setManual((current) => !current)}
-        >
-          {showManual ? t('chooseTimeTypeName') : t('enterTimeTypeId')}
-        </button>
-      )}
       <PickerStatus phase={resource.phase} empty={!types.length} onReload={resource.load} />
     </div>
   );

@@ -1,8 +1,8 @@
-import type { LeaveRule } from '@cueq/policy';
+import { DEFAULT_LEAVE_TERM_CHANGE_POLICY, type LeaveRule } from '@cueq/policy';
+import { prorateEntitlementDays } from '../absence/leave-entitlement.js';
 import { calculateLeaveLedger } from '../absence/leave-ledger-calculation.js';
 import type { LeaveLedgerInput, LeaveLedgerResult } from '../absence/leave-ledger.types.js';
 import { parseDateOnly, parseDateOrDateTime } from '../calendar/date-parsing.js';
-import { roundToTwo } from '../numerical/precision.js';
 
 const DAY_MILLISECONDS = 86_400_000;
 
@@ -27,7 +27,6 @@ export interface AssignmentLeaveLedgerInput extends LeaveLedgerInput {
 }
 
 export type AssignmentLeaveLedgerErrorCode =
-  | 'CALCULATION_POLICY_REQUIRED'
   | 'INVALID_CALCULATION_POLICY'
   | 'INVALID_SEGMENT_COVERAGE';
 
@@ -172,15 +171,9 @@ function sameBusinessConfiguration(
   );
 }
 
-function requireSupportedPolicy(
-  policy: AssignmentLeaveCalculationPolicy | undefined,
+function supportedPolicy(
+  policy: AssignmentLeaveCalculationPolicy = DEFAULT_LEAVE_TERM_CHANGE_POLICY,
 ): AssignmentLeaveCalculationPolicy {
-  if (policy === undefined) {
-    throw new AssignmentLeaveLedgerError(
-      'CALCULATION_POLICY_REQUIRED',
-      'A calculation policy is required when employment term configurations differ.',
-    );
-  }
   if (
     policy.proration !== 'CALENDAR_DAYS' ||
     !['WEEKLY_HOURS', 'WORKING_DAYS'].includes(policy.partTimeBasis) ||
@@ -197,10 +190,6 @@ function requireSupportedPolicy(
 
 function coveredDays(segment: NormalizedSegment): number {
   return (segment.to - segment.from) / DAY_MILLISECONDS + 1;
-}
-
-function daysInYear(year: number): number {
-  return (Date.UTC(year + 1, 0, 1) - Date.UTC(year, 0, 1)) / DAY_MILLISECONDS;
 }
 
 function partTimeRatio(
@@ -242,38 +231,17 @@ function segmentAt(segments: NormalizedSegment[], timestamp: number): Assignment
 }
 
 /**
- * Compute a ledger across versioned assignment terms using only an explicit
- * caller-supplied calculation policy. These options are configurable
- * computation choices and do not assert institutional leave rules.
+ * Compute a ledger across versioned assignment terms. Entitlement follows working days per week
+ * (TV-L §26(1)) unless a `termChanges` policy asks for weekly hours; differing terms are weighted
+ * by their calendar days, with the university default when no policy says otherwise.
  */
 export function calculateAssignmentLeaveLedger(
   input: AssignmentLeaveLedgerInput,
 ): LeaveLedgerResult {
   const normalized = normalizeSegments(input.segments);
   const covered = coveredEmploymentInterval(input);
-
-  if (covered === undefined) {
-    const first = normalized[0];
-    if (first === undefined) {
-      throw new AssignmentLeaveLedgerError(
-        'INVALID_SEGMENT_COVERAGE',
-        'At least one leave segment is required.',
-      );
-    }
-    const hasDifferingConfiguration = normalized.some(
-      ({ segment }) => !sameBusinessConfiguration(first.segment, segment),
-    );
-    if (hasDifferingConfiguration) {
-      requireSupportedPolicy(input.calculationPolicy);
-      throw new AssignmentLeaveLedgerError(
-        'INVALID_SEGMENT_COVERAGE',
-        'The employment interval does not overlap the requested ledger year.',
-      );
-    }
-    return calculateLeaveLedger(input, first.segment.rule);
-  }
-
-  const segments = clipAndValidateCoverage(normalized, covered);
+  // Without an overlap with the year there is no interval to clip to and no entitlement.
+  const segments = covered ? clipAndValidateCoverage(normalized, covered) : normalized;
   const first = segments[0];
   if (first === undefined) {
     throw new AssignmentLeaveLedgerError(
@@ -282,40 +250,35 @@ export function calculateAssignmentLeaveLedger(
     );
   }
 
-  const hasDifferingConfiguration = segments.some(
+  const differing = segments.some(
     ({ segment }) => !sameBusinessConfiguration(first.segment, segment),
   );
-  if (!hasDifferingConfiguration) {
-    // A configured WORKING_DAYS basis (TV-L §26(1)) applies to a single configuration too.
-    const useWorkingDays = input.calculationPolicy?.partTimeBasis === 'WORKING_DAYS';
-    return calculateLeaveLedger(
-      useWorkingDays
-        ? {
-            ...input,
-            workTimeModelWeeklyHours:
-              first.segment.rule.fullTimeWeeklyHours * partTimeRatio(first.segment, 'WORKING_DAYS'),
-          }
-        : input,
-      first.segment.rule,
-    );
+  const policy =
+    differing || input.calculationPolicy ? supportedPolicy(input.calculationPolicy) : undefined;
+  if (!covered) {
+    if (differing) {
+      throw new AssignmentLeaveLedgerError(
+        'INVALID_SEGMENT_COVERAGE',
+        'The employment interval does not overlap the requested ledger year.',
+      );
+    }
+    return calculateLeaveLedger(input, first.segment.rule);
   }
 
-  const policy = requireSupportedPolicy(input.calculationPolicy);
-  const entitlementUnrounded = segments.reduce(
+  const basis = policy?.partTimeBasis ?? 'WORKING_DAYS';
+  const totalDays = segments.reduce((total, segment) => total + coveredDays(segment), 0);
+  const annualDays = segments.reduce(
     (total, segment) =>
       total +
       segment.segment.rule.annualEntitlementDays *
-        partTimeRatio(segment.segment, policy.partTimeBasis) *
-        (coveredDays(segment) / daysInYear(input.year)),
+        partTimeRatio(segment.segment, basis) *
+        (coveredDays(segment) / totalDays),
     0,
   );
-  const entitlementDays = roundToTwo(entitlementUnrounded);
-  const carryOverRule = segmentAt(segments, policyTimestamp(input, policy, covered)).rule;
-  const base = calculateLeaveLedger(input, carryOverRule);
+  const rule =
+    differing && policy
+      ? segmentAt(segments, policyTimestamp(input, policy, covered)).rule
+      : first.segment.rule;
 
-  return {
-    ...base,
-    entitlementDays,
-    remainingDays: roundToTwo(base.remainingDays - base.entitlementDays + entitlementDays),
-  };
+  return calculateLeaveLedger(input, rule, prorateEntitlementDays(input, rule, annualDays));
 }

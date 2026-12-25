@@ -3,7 +3,10 @@ import { ForbiddenException } from '@nestjs/common';
 import { AbsenceType, Role } from '@cueq/database';
 import type { AuthenticatedIdentity } from '../../platform/auth/auth.types.js';
 
-/** Roles whose hours are tracked: time accounts, closing checks, rosters and absence headcounts. */
+/**
+ * Roles counted in rosters and overtime reports. Whether somebody records time, and so gets time
+ * accounts and closing checks, is decided per appointment (`EmploymentTerm.recordsTime`).
+ */
 export const TIME_TRACKED_ROLES: Role[] = [Role.EMPLOYEE, Role.SHIFT_PLANNER];
 
 /** Roles allowed to perform privileged cross-person HR operations. */
@@ -60,13 +63,11 @@ export const ABSENCE_TYPES_WITH_APPROVAL = new Set<AbsenceType>([
   AbsenceType.COMP_TIME,
   AbsenceType.FLEX_DAY,
   AbsenceType.UNPAID,
+  AbsenceType.PARENTAL,
 ]);
 
 /** Absence types accepted without a separate approval workflow. */
-export const ABSENCE_TYPES_AUTO_APPROVED = new Set<AbsenceType>([
-  AbsenceType.SICK,
-  AbsenceType.PARENTAL,
-]);
+export const ABSENCE_TYPES_AUTO_APPROVED = new Set<AbsenceType>([AbsenceType.SICK]);
 
 /** Restricts an operation to the roles allowed to act across employment records. */
 export function assertHrLikeRole(user: AuthenticatedIdentity): void {

@@ -50,6 +50,34 @@
         "missingTimeAccounts": {
           "type": "integer",
           "minimum": 0
+        },
+        "workingTimeWarnings": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "uncoveredDays": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unitsWithoutLead": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "earlierOpenBookings": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "accountsOutsidePlan": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "leaveDaysWorked": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "openOvertimeRequests": {
+          "type": "integer",
+          "minimum": 0
         }
       }
     },

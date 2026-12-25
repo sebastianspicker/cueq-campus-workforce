@@ -31,6 +31,10 @@ export class ZodValidationPipe<T> implements PipeTransform<unknown, T> {
       error: 'Validation Error',
       message: details.join('; '),
       details,
+      issues: zodError.issues.map((issue) => ({
+        path: issue.path.join('.'),
+        message: issue.message,
+      })),
     });
   }
 }

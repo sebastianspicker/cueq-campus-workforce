@@ -82,4 +82,43 @@ describe('HttpHrMasterProvider employment dates', () => {
       response: { message: 'HR master API response exceeds the size limit.' },
     });
   });
+
+  const answer = (body: string | Uint8Array<ArrayBuffer>) => {
+    process.env.HR_MASTER_API_URL = 'https://hr.example.test/employees';
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body)));
+    return new HttpHrMasterProvider().fetchMasterRecords();
+  };
+  const identity = {
+    externalId: ' employee-1 ',
+    firstName: 'Test',
+    lastName: 'Person',
+    email: 'test@example.test',
+  };
+
+  it('accepts a null supervisor and leaves unknown fields out', async () => {
+    const [result] = await answer(
+      JSON.stringify([{ ...identity, supervisorExternalId: null, employmentEndDate: null }]),
+    );
+
+    expect(result).toMatchObject({ externalId: 'employee-1', supervisorExternalId: null });
+    expect(result!.role).toBeUndefined();
+    expect(result!.organizationUnit).toBeUndefined();
+    expect(result!.employmentEndDate).toBeUndefined();
+  });
+
+  it('names the record and field of the first fault without its value', async () => {
+    await expect(
+      answer(JSON.stringify({ records: [identity, { ...identity, email: 'not-an-address' }] })),
+    ).rejects.toMatchObject({
+      response: {
+        message: 'HR master API returned an invalid payload schema at records[1.email].',
+      },
+    });
+  });
+
+  it('rejects bytes that are not UTF-8', async () => {
+    const latin1 = Buffer.from(JSON.stringify([{ ...identity, lastName: 'Müller' }]), 'latin1');
+
+    await expect(answer(new Uint8Array(latin1))).rejects.toBeInstanceOf(BadGatewayException);
+  });
 });

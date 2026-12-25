@@ -13,6 +13,14 @@ export class ApiRequestError extends Error {
   }
 }
 
+/** The server could not be reached; the message is already localized. */
+export class ApiNetworkError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ApiNetworkError';
+  }
+}
+
 export class ApiContractError extends Error {
   readonly issues: readonly ApiContractIssue[];
 

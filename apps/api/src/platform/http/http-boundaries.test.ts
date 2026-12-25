@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { buildCorsOptions } from './cors-options.js';
 import { resolveDevelopmentListenHost } from './development-listen-host.js';
 import { ParseCuidPipe } from './validation/parse-cuid.pipe.js';
-import { ZodValidationPipe } from './validation/zod-validation.pipe.js';
+import { parseRequest, ZodValidationPipe } from './validation/zod-validation.pipe.js';
 
 async function isOriginAllowed(
   options: ReturnType<typeof buildCorsOptions>,
@@ -62,5 +62,17 @@ describe('HTTP boundary policy', () => {
     const pipe = new ZodValidationPipe(z.object({ count: z.coerce.number().int().positive() }));
     expect(pipe.transform({ count: '2' })).toEqual({ count: 2 });
     expect(() => pipe.transform({ count: 0 })).toThrow(BadRequestException);
+  });
+
+  it('names the field of every validation error', () => {
+    const schema = z.object({ startDate: z.iso.date(), days: z.array(z.object({ n: z.int() })) });
+    const input = { startDate: 'tomorrow', days: [{ n: 1 }, { n: 'x' }] };
+    let response: unknown;
+    try {
+      parseRequest(schema, input);
+    } catch (error) {
+      response = (error as BadRequestException).getResponse();
+    }
+    expect(response).toMatchObject({ issues: [{ path: 'startDate' }, { path: 'days.1.n' }] });
   });
 });

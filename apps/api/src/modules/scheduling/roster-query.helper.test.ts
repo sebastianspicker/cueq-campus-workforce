@@ -16,6 +16,7 @@ function roster() {
   return {
     id: 'roster-1',
     organizationUnitId: ids.unit,
+    organizationUnit: { name: 'Gate' },
     periodStart,
     periodEnd,
     status: 'DRAFT',

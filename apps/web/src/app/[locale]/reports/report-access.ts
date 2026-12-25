@@ -1,11 +1,30 @@
-/** Client-side report-visibility hint; sensitive-report access is always enforced by the API. */
-const SENSITIVE_REPORT_ROLES = new Set(['HR', 'ADMIN', 'DATA_PROTECTION', 'WORKS_COUNCIL']);
-const EXACT_OVERTIME_REPORT_ROLES = new Set(['HR', 'ADMIN']);
+/** What to ask for and from whom; the API enforces access and small groups in every case. */
+import { monthBounds } from '../../../shared/time/calendar-defaults';
 
-export function canLoadSensitiveReportSummaries(role: string | undefined): boolean {
-  return role !== undefined && SENSITIVE_REPORT_ROLES.has(role);
+const OVERSIGHT_ROLES = new Set(['HR', 'ADMIN', 'DATA_PROTECTION', 'WORKS_COUNCIL']);
+const OVERTIME_ROLES = new Set(['HR', 'ADMIN']);
+
+export function canSeeOversight(role: string | undefined): boolean {
+  return role !== undefined && OVERSIGHT_ROLES.has(role);
 }
 
-export function canLoadExactOvertimeReport(role: string | undefined): boolean {
-  return role !== undefined && EXACT_OVERTIME_REPORT_ROLES.has(role);
+export function canSeeOvertime(role: string | undefined): boolean {
+  return role !== undefined && OVERTIME_ROLES.has(role);
+}
+
+export interface ReportRange {
+  /** YYYY-MM */
+  from: string;
+  /** YYYY-MM, included */
+  to: string;
+  unitId: string;
+  unitName: string;
+}
+
+export function reportQuery({ from, to, unitId }: Omit<ReportRange, 'unitName'>): string {
+  return new URLSearchParams({
+    from: monthBounds(from).first,
+    to: monthBounds(to).last,
+    ...(unitId ? { organizationUnitId: unitId } : {}),
+  }).toString();
 }

@@ -1,105 +1,175 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { PersonnelDirectoryPageSchema, type PersonnelDirectoryItem } from '@cueq/contracts';
 import { FormField } from '../../components/FormField';
+import { IdEntry } from './id-entry';
 import { PickerStatus } from './picker-status';
+import { useDirectoryReach } from './use-directory-reach';
+import { useMe } from './use-me';
 import { useNativeCollection } from './use-native-resource';
 
-function PersonOptions({ people, value }: { people: PersonnelDirectoryItem[]; value: string }) {
+export function ChosenPerson({
+  label,
+  name,
+  error,
+  onChange,
+}: {
+  label: string;
+  name: string;
+  error: string | null;
+  onChange: () => void;
+}) {
   const t = useTranslations('pages.nativeHr');
+  const id = useId();
+  return (
+    <div className="cq-form-field" role="group" aria-labelledby={id}>
+      <span id={id} className="cq-form-label">
+        {label}
+      </span>
+      <p className="cq-picker-value">
+        {name}
+        <button type="button" className="cq-btn-link" onClick={onChange}>
+          {t('changeChoice')}
+        </button>
+      </p>
+      {error ? <p className="cq-form-error">{error}</p> : null}
+    </div>
+  );
+}
+
+type Named = Pick<PersonnelDirectoryItem, 'id' | 'firstName' | 'lastName'>;
+
+export function Matches({
+  people,
+  onChoose,
+}: {
+  people: Named[];
+  onChoose: (person: Named) => void;
+}) {
+  const t = useTranslations('pages.nativeHr');
+  if (!people.length) return null;
+  return (
+    <ul className="cq-picker-results" aria-label={t('matches')}>
+      {people.map((person) => (
+        <li key={person.id}>
+          <button type="button" className="cq-btn-secondary" onClick={() => onChoose(person)}>
+            {`${person.lastName}, ${person.firstName}`}
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** The people whose name matches, with more on request. */
+function Found({ search, onChoose }: { search: string; onChoose: (person: Named) => void }) {
+  const t = useTranslations('pages.nativeHr');
+  const resource = useNativeCollection(
+    `/v1/personnel?search=${encodeURIComponent(search)}`,
+    PersonnelDirectoryPageSchema,
+  );
+  const people = resource.data?.items ?? [];
   return (
     <>
-      <option value="">{t('choose')}</option>
-      {value && !people.some((person) => person.id === value) ? (
-        <option value={value}>{value}</option>
+      <Matches people={people} onChoose={onChoose} />
+      <PickerStatus
+        phase={resource.phase}
+        empty={resource.data !== null && !people.length}
+        onReload={resource.load}
+      />
+      {resource.data?.nextCursor ? (
+        <button
+          type="button"
+          className="cq-btn-secondary cq-btn-sm"
+          disabled={resource.refreshing}
+          onClick={() => void resource.more()}
+        >
+          {t('more')}
+        </button>
       ) : null}
-      {people.map((person) => (
-        <option key={person.id} value={person.id}>
-          {`${person.lastName}, ${person.firstName}`}
-        </option>
-      ))}
     </>
   );
 }
 
+/**
+ * Finds a person by name. Somebody who sees nobody else in the directory can also type the ID,
+ * which the API checks like any other.
+ */
 export function PersonPicker({
   label,
   value,
   onChange,
   required = false,
+  error = null,
+  valueName,
 }: {
   label: string;
   value: string;
-  onChange: (value: string) => void;
+  onChange: (value: string, name: string) => void;
   required?: boolean;
+  error?: string | null;
+  /** Name of a preset person, when the caller knows it. */
+  valueName?: string;
 }) {
   const t = useTranslations('pages.nativeHr');
-  const [manual, setManual] = useState(false);
+  const [chosen, setChosen] = useState<{ id: string; name: string } | null>(null);
   const [query, setQuery] = useState('');
   const [search, setSearch] = useState('');
   useEffect(() => {
     const timer = setTimeout(() => setSearch(query.trim()), 300);
     return () => clearTimeout(timer);
   }, [query]);
-  const resource = useNativeCollection(
-    search ? `/v1/personnel?search=${encodeURIComponent(search)}` : '/v1/personnel',
-    PersonnelDirectoryPageSchema,
-  );
-  const people = resource.data?.items ?? [];
-  // The directory is capability-scoped: when it is closed or has nothing to offer, ask for the ID.
-  const fallback =
-    resource.phase !== 'loading' && (resource.phase !== 'ready' || (!people.length && !search));
-  const showManual = manual || fallback;
+  const reach = useDirectoryReach(useMe().id);
+  if (value)
+    return (
+      <ChosenPerson
+        label={label}
+        name={chosen?.id === value ? chosen.name : valueName || t('nameHidden', { id: value })}
+        error={error}
+        onChange={() => onChange('', '')}
+      />
+    );
+  if (reach.phase === 'restricted') {
+    return (
+      <IdEntry
+        label={label}
+        value={value}
+        required={required}
+        error={error}
+        hint={t('directoryClosed')}
+        onCommit={(id) => onChange(id, '')}
+      />
+    );
+  }
   return (
     <div>
-      {showManual ? null : (
-        <FormField label={t('searchPerson')}>
-          <input
-            type="search"
-            value={query}
-            maxLength={100}
-            onChange={(event) => setQuery(event.target.value)}
-          />
-        </FormField>
-      )}
-      <FormField label={label} required={required}>
-        {showManual ? (
-          <input
-            value={value}
-            required={required}
-            onChange={(event) => onChange(event.target.value)}
-          />
-        ) : (
-          <select
-            value={value}
-            required={required}
-            disabled={resource.phase === 'loading'}
-            onChange={(event) => onChange(event.target.value)}
-          >
-            <PersonOptions people={people} value={value} />
-          </select>
-        )}
+      <FormField label={label} required={required} error={error} hint={t('typeName')}>
+        <input
+          type="search"
+          required={required}
+          value={query}
+          maxLength={100}
+          autoComplete="off"
+          onChange={(event) => setQuery(event.target.value)}
+        />
       </FormField>
-      {fallback ? null : (
-        <button
-          type="button"
-          className="cq-btn-ghost cq-btn-sm"
-          onClick={() => setManual((current) => !current)}
-        >
-          {showManual ? t('choosePersonName') : t('enterPersonId')}
-        </button>
+      {search ? (
+        <Found
+          search={search}
+          onChoose={(person) => {
+            const name = `${person.lastName}, ${person.firstName}`;
+            setChosen({ id: person.id, name });
+            setQuery('');
+            onChange(person.id, name);
+          }}
+        />
+      ) : (
+        <PickerStatus phase={reach.phase} empty={false} onReload={reach.load} />
       )}
-      <PickerStatus phase={resource.phase} empty={!people.length} onReload={resource.load} />
-      {resource.data?.nextCursor ? (
-        <button
-          type="button"
-          disabled={resource.phase === 'loading'}
-          onClick={() => void resource.more()}
-        >
-          {t('more')}
-        </button>
+      {reach.phase === 'ready' && !reach.others ? (
+        <IdEntry label={t('enterId', { label })} value="" onCommit={(id) => onChange(id, '')} />
       ) : null}
     </div>
   );

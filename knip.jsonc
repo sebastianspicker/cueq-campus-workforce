@@ -1,12 +1,13 @@
 {
   "$schema": "https://unpkg.com/knip/schema.json",
+  // A schema that other schemas of its file are built from is in use.
+  "ignoreExportsUsedInFile": true,
   "workspaces": {
     ".": {
       "entry": [
         "scripts/dev.mjs!",
         "scripts/backup-restore-verify.mjs!",
         "scripts/generate-domain-schema-types.mjs",
-        "scripts/generate-db-schema-doc.mjs",
         "scripts/validate-schemas.mjs",
         "scripts/**/*.sh",
         "scripts/shims/*",
@@ -18,6 +19,7 @@
       "project": [
         "src/**/*.ts!",
         "!src/**/*.test.ts!",
+        "!src/**/__tests__/**!",
         "!src/test-utils/**!",
         "src/**/*.test.ts",
         "vitest*.config.ts",
@@ -25,10 +27,17 @@
     },
     "apps/web": {
       "entry": ["src/app/**/{page,layout,loading,error,not-found,route}.{ts,tsx}!"],
-      "project": ["src/**/*.{ts,tsx}!", "!src/**/*.{test,spec}.{ts,tsx}!", "*.{ts,tsx}"],
+      "project": [
+        "src/**/*.{ts,tsx}!",
+        "!src/**/*.{test,spec}.{ts,tsx}!",
+        "!src/shared/testing/**!",
+        "*.{ts,tsx}",
+      ],
     },
     "packages/domain": {
-      "entry": ["src/index.ts!", "src/**/*.test.ts", "src/audit/build-audit-entry.typecheck.ts"],
+      // Internal package: an export that only its own index names is dead.
+      "includeEntryExports": true,
+      "entry": ["src/**/*.test.ts", "src/audit/build-audit-entry.typecheck.ts"],
       "project": [
         "src/**/*.ts!",
         "!src/**/*.test.ts!",
@@ -43,7 +52,9 @@
       "project": ["src/**/*.ts!", "!src/**/*.test.ts!", "prisma/*.mjs", "scripts/*.mjs"],
     },
     "packages/policy": {
-      "entry": ["src/index.ts!", "src/**/*.test.ts", "vitest*.config.ts"],
+      // Internal package: an export that only its own index names is dead.
+      "includeEntryExports": true,
+      "entry": ["src/**/*.test.ts", "vitest*.config.ts"],
       "project": [
         "src/**/*.ts!",
         "!src/**/*.test.ts!",
@@ -53,7 +64,9 @@
       ],
     },
     "packages/contracts": {
-      "entry": ["src/index.ts!", "src/**/*.test.ts"],
+      // Internal package: an export that only its own index names is dead.
+      "includeEntryExports": true,
+      "entry": ["src/**/*.test.ts"],
       "project": [
         "src/**/*.ts!",
         "!src/**/*.test.ts!",

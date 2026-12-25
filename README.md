@@ -54,33 +54,32 @@ flowchart LR
 ## Screenshot tour
 
 The tour shows the browser-only demo, using invented people and records. It
-previews three workflows in German. Reloading resets the records and keeps
-your selected color theme. To run the full application, follow the setup below.
+previews three workflows in German. Reloading resets everything. To run the full
+application, follow the setup below.
 
 ### 1. Record a working day
 
-Review the day's entries, time balance, and next tasks. Select `Gehen buchen`
+See the week as a timetable, with the accounts below it. Select `Gehen buchen`
 to record a sample clock-out.
 
-![Today view with a working-time timeline, balances, and next tasks](docs/assets/screenshots/demo/01-today.png)
+![Week as a timetable with worked hours per day, the time account, and leave left](docs/assets/screenshots/demo/01-today.png)
 
 ### 2. Review and correct bookings
 
-The booking journal shows each entry's time, source, and status. Try
-`Korrigieren` on the incomplete entry or `Buchung ergänzen` to add a sample
-correction request.
+Every booking is listed with its times and hours. Select `Korrigieren` to ask
+for a sample correction; it then appears under `Meine Anträge`.
 
-![Booking journal with recorded times, sources, and an incomplete entry](docs/assets/screenshots/demo/02-bookings.png)
+![List of bookings with a form for correcting one of them](docs/assets/screenshots/demo/02-bookings.png)
 
 ### 3. Decide a request
 
-Select a request to see its dates, deadline, and explanation. `Genehmigen`
-approves it; `Ablehnen` rejects it and updates the open-request count.
+Select a request to see whom it waits for, its deadline, and what helps to
+decide. `Genehmigen` approves it; `Ablehnen` needs a reason. The number in the
+navigation follows.
 
-![Approval inbox with a leave request and approve or reject controls](docs/assets/screenshots/demo/03-approvals.png)
+![List of waiting requests beside an open leave request with its route and the decision](docs/assets/screenshots/demo/03-approvals.png)
 
-The demo also supports light and dark themes, a mobile menu, and `Ctrl/Cmd+K`
-navigation. [Preview and maintain the demo locally](docs/demo/README.md).
+The demo has a light and a dark theme and works on a phone. [Preview and maintain the demo locally](docs/demo/README.md).
 
 ## Run locally
 
@@ -111,7 +110,7 @@ Run these from the repository root:
 | ----------------- | --------------------------------------------------------------- |
 | `make dev`        | Start the API and web development processes                     |
 | `make quick`      | Run architecture checks, lint, type checking, and default tests |
-| `make check`      | Run all repository checks, including PostgreSQL tests           |
+| `make check`      | Run all repository checks, including migrations on PostgreSQL   |
 | `make build`      | Build all applications and libraries                            |
 | `make generate`   | Regenerate Prisma, OpenAPI, and schema-derived artifacts        |
 | `make docs-check` | Check repository-relative Markdown links                        |
@@ -150,11 +149,11 @@ the private process in [SECURITY.md](SECURITY.md).
 
 These maintained projects cover similar ground.
 
-| Project | What it is | Type | Link |
-|---|---|---|---|
-| Kimai | Self-hosted time tracking | open source | [kimai.org](https://www.kimai.org/) |
-| ATOSS | Workforce management and time recording | commercial | [atoss.com](https://www.atoss.com/) |
-| Interflex | Time and attendance systems | commercial | [interflex.com](https://interflex.com/) |
+| Project   | What it is                              | Type        | Link                                    |
+| --------- | --------------------------------------- | ----------- | --------------------------------------- |
+| Kimai     | Self-hosted time tracking               | open source | [kimai.org](https://www.kimai.org/)     |
+| ATOSS     | Workforce management and time recording | commercial  | [atoss.com](https://www.atoss.com/)     |
+| Interflex | Time and attendance systems             | commercial  | [interflex.com](https://interflex.com/) |
 
 ## License
 

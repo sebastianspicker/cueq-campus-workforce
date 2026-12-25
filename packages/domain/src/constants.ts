@@ -1,12 +1,20 @@
 /** Shared constants used by otherwise independent core-domain calculations. */
-/** Interval types that count as productive work for compliance purposes. */
-export const WORK_INTERVAL_TYPES: ReadonlySet<string> = new Set(['WORK', 'DEPLOYMENT']);
+/**
+ * Time-type categories that count as working time everywhere: time accounts, working-time rules,
+ * roster comparison and the week page. TRAVEL is missing on purpose: how much of a business trip
+ * counts is a collective-agreement question the software does not answer.
+ */
+export const WORKING_TIME_CATEGORIES = [
+  'WORK',
+  'DEPLOYMENT',
+  'HOME_OFFICE',
+  'TRAINING',
+  'ERRAND',
+] as const;
 
-/** Standard working days per week (Mon-Fri). Used for daily hour prorating. */
-export const WEEKDAYS_PER_WEEK = 5;
+const WORKING_TIME: ReadonlySet<string> = new Set(WORKING_TIME_CATEGORIES);
 
-/** Minimum break minutes for Pforte night shifts (operational baseline). */
-export const NIGHT_SHIFT_MIN_BREAK_MINUTES = 45;
-
-/** Shift type identifier for night shifts. */
-export const SHIFT_TYPE_NIGHT = 'NIGHT';
+/** Whether time booked in this category is working time. */
+export function isWorkingTimeCategory(category: string): boolean {
+  return WORKING_TIME.has(category);
+}

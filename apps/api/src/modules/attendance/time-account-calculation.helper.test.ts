@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { roundToTwo } from '@cueq/domain';
 import {
   actualHoursForInterval,
-  targetHoursForBerlinDay,
+  targetHoursForDay,
   targetHoursForInterval,
 } from './time-account-calculation.helper.js';
 
@@ -44,9 +44,19 @@ describe('time-account schedule calculation', () => {
     ).toBe(6);
   });
 
-  it('uses the Berlin local date and weekday for the dashboard', () => {
-    expect(targetHoursForBerlinDay(schedule, new Date('2026-03-29T12:00:00.000Z'))).toBe(0);
-    expect(targetHoursForBerlinDay(schedule, new Date('2026-03-30T12:00:00.000Z'))).toBe(8);
+  it('calculates the target of a single date', () => {
+    expect(targetHoursForDay(schedule, '2026-03-29')).toBe(0);
+    expect(targetHoursForDay(schedule, '2026-03-30')).toBe(8);
+    expect(targetHoursForDay(schedule, '2026-03-03')).toBe(0);
+  });
+
+  it.each(['COMP_TIME', 'FLEX_DAY'] as const)('keeps the target on a %s day', (type) => {
+    const friday = new Date('2026-03-06T00:00:00.000Z');
+    const absences = [{ type, startDate: friday, endDate: friday }];
+    expect(targetHoursForDay(schedule, '2026-03-06', absences)).toBe(8);
+    expect(
+      targetHoursForInterval(schedule, friday, new Date('2026-03-07T00:00:00.000Z'), absences),
+    ).toBe(8);
   });
 
   it('lowers the target for approved absence days so a fully worked month balances', () => {
@@ -55,6 +65,7 @@ describe('time-account schedule calculation', () => {
     const to = new Date('2026-04-01T00:00:00.000Z');
     const vacation = [
       {
+        type: 'ANNUAL_LEAVE' as const,
         startDate: new Date('2026-03-09T00:00:00.000Z'),
         endDate: new Date('2026-03-13T00:00:00.000Z'),
       },
@@ -82,11 +93,55 @@ describe('time-account schedule calculation', () => {
     ).toBe(132.6);
   });
 
+  it('computes holidays after the last entered year and refuses an incomplete calendar', () => {
+    const holidayDates = ['2026-12-25'];
+    const week = [new Date('2027-03-22T00:00:00.000Z'), new Date('2027-03-29T00:00:00.000Z')];
+    const target = (region: string | null) =>
+      targetHoursForInterval(
+        { ...schedule, holidayCalendar: { holidayDates, region } },
+        week[0]!,
+        week[1]!,
+      );
+    expect(target('DE-NW')).toBe(32); // Good Friday
+    expect(() => target(null)).toThrow('has no dates for 2027');
+  });
+
   it('rounds half-hundredth ties up, as the domain does', () => {
     const start = new Date('2026-03-02T08:00:00.000Z');
     const bookings = [{ startTime: start, endTime: new Date(start.getTime() + 3618_000) }];
     expect(actualHoursForInterval(bookings, start, new Date('2026-03-03T00:00:00.000Z'))).toBe(
       1.01,
     );
+  });
+});
+
+describe('work on a day of sickness', () => {
+  const sick = [
+    {
+      type: 'SICK' as const,
+      startDate: new Date('2026-03-02T00:00:00.000Z'),
+      endDate: new Date('2026-03-02T00:00:00.000Z'),
+    },
+  ];
+  const day = [new Date('2026-03-02T00:00:00.000Z'), new Date('2026-03-03T00:00:00.000Z')] as const;
+  const worked = (hours: number) => [
+    {
+      startTime: new Date('2026-03-02T07:00:00.000Z'),
+      endTime: new Date(Date.parse('2026-03-02T07:00:00.000Z') + hours * 3_600_000),
+    },
+  ];
+
+  it.each([
+    [4, 4],
+    [9, 8],
+    [0, 0],
+  ])('owes what was worked, at most the daily target (%i h)', (hours, target) => {
+    expect(targetHoursForInterval(schedule, ...day, sick, worked(hours))).toBe(target);
+    expect(targetHoursForDay(schedule, '2026-03-02', sick, worked(hours))).toBe(target);
+  });
+
+  it('keeps leave days free of any target', () => {
+    const leave = [{ ...sick[0]!, type: 'ANNUAL_LEAVE' as const }];
+    expect(targetHoursForInterval(schedule, ...day, leave, worked(4))).toBe(0);
   });
 });

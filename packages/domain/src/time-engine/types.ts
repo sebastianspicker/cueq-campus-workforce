@@ -4,9 +4,10 @@ import type { CoreTimeRuleEvaluationContract } from '../generated/schema-contrac
 import type { DomainWarning, RuleViolation } from '../types.js';
 
 export interface TimeEnginePolicy {
-  breakRule?: BreakRule;
-  maxHoursRule?: MaxHoursRule;
-  restRule?: RestRule;
+  breakRule: BreakRule;
+  maxHoursRule: MaxHoursRule;
+  restRule: RestRule;
+  /** Leave out to skip surcharges, for example in closing checks. */
   surchargeRule?: SurchargeRule;
 }
 

@@ -1,8 +1,9 @@
-/** Performs one transaction-local leave adjustment with locking, identity recheck, and audit. */
+/** Performs one transaction-local leave adjustment with locking, appointment recheck, and audit. */
+import { BadRequestException } from '@nestjs/common';
 import type { Prisma } from '@cueq/database';
 import type { CreateLeaveAdjustment } from '@cueq/contracts';
 import { lockPersonWrites } from '../../platform/transactions/transaction-lock.helper.js';
-import type { AssignmentHelper, ResolvedEmployment } from '../people/public.js';
+import type { AssignmentHelper } from '../people/public.js';
 
 type AuditWriter = {
   appendAudit: (
@@ -18,35 +19,34 @@ type AuditWriter = {
   ) => Promise<unknown>;
 };
 
+export function assertOverlapsYear(
+  assignment: { employmentStartDate: Date | null; employmentEndDate: Date | null },
+  year: number,
+): void {
+  const { employmentStartDate: hired, employmentEndDate: left } = assignment;
+  if ((hired && hired.getUTCFullYear() > year) || (left && left.getUTCFullYear() < year)) {
+    throw new BadRequestException('Appointment does not overlap the adjustment year.');
+  }
+}
+
 export async function writeLeaveAdjustment(
   tx: Prisma.TransactionClient,
   input: {
     actorId: string;
-    parsed: CreateLeaveAdjustment;
-    resolved: ResolvedEmployment;
-    interval: { from: Date; to: Date };
-    assignmentHelper: Pick<AssignmentHelper, 'assertUnchanged'>;
-    assertClosingUnlocked: (tx: Prisma.TransactionClient) => Promise<void>;
+    parsed: CreateLeaveAdjustment & { assignmentId: string };
+    assignmentHelper: Pick<AssignmentHelper, 'selectAssignment'>;
     auditHelper: AuditWriter;
   },
 ) {
-  const {
-    actorId,
-    parsed,
-    resolved,
-    interval,
-    assignmentHelper,
-    assertClosingUnlocked,
-    auditHelper,
-  } = input;
-  await assertClosingUnlocked(tx);
+  const { actorId, parsed, assignmentHelper, auditHelper } = input;
   await lockPersonWrites(tx, [parsed.personId]);
-  const current = await assignmentHelper.assertUnchanged(tx, resolved, interval.from, interval.to);
+  const current = await assignmentHelper.selectAssignment(parsed.personId, parsed.assignmentId, tx);
+  assertOverlapsYear(current, parsed.year);
 
   const adjustment = await tx.leaveAdjustment.create({
     data: {
       personId: parsed.personId,
-      assignmentId: current.assignment.id,
+      assignmentId: current.id,
       year: parsed.year,
       deltaDays: parsed.deltaDays,
       reason: parsed.reason,

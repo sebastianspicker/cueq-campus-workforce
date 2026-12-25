@@ -1,81 +1,125 @@
 'use client';
 
 import { useState } from 'react';
-import { useTranslations } from 'next-intl';
-import {
-  ProfileChangePageSchema,
-  ProfileChangeSchema,
-  ProfileChangeStatusSchema,
-  ReviewProfileChangeSchema,
-} from '@cueq/contracts';
+import { useLocale, useTranslations } from 'next-intl';
+import { ProfileChangeStatusSchema, type ProfileChange } from '@cueq/contracts';
 import { FormField } from '../../../components/FormField';
-import { useOptionalSessionContext } from '../../../components/AppWorkspace';
-import { NativeForm } from '../../../shared/native-hr/native-form';
-import { NativeFacts, NativePanel } from '../../../shared/native-hr/native-panels';
-import { useNativeCollection } from '../../../shared/native-hr/use-native-resource';
+import { StatusBadge } from '../../../components/StatusBadge';
+import { NativePanel } from '../../../shared/native-hr/native-panels';
+import { useMe } from '../../../shared/native-hr/use-me';
+import { formatDay } from '../../../shared/time/format';
+import { ProfileReview } from './profile-review';
+import type { useProfileChanges } from './use-profile-changes';
 
-export function ProfileChangesPanel() {
-  const t = useTranslations('pages.nativeHr');
-  const session = useOptionalSessionContext();
-  const [status, setStatus] = useState('');
-  const resource = useNativeCollection(
-    `/v1/personnel/changes${status ? `?status=${status}` : ''}`,
-    ProfileChangePageSchema,
-  );
+export type NamedChange = ProfileChange & { personName: string };
+
+export function ChangeTable({
+  items,
+  reviewable,
+  onReview,
+}: {
+  items: NamedChange[];
+  reviewable: (change: NamedChange) => boolean;
+  onReview: (change: NamedChange) => void;
+}) {
+  const t = useTranslations('pages.personnel');
+  const common = useTranslations('pages.nativeHr');
+  const locale = useLocale();
   return (
-    <>
-      <FormField label={t('fields.status')}>
-        <select value={status} onChange={(event) => setStatus(event.target.value)}>
-          <option value="">{t('all')}</option>
+    <div className="cq-table-scroll">
+      <table className="cq-data-table">
+        <thead>
+          <tr>
+            <th scope="col">{common('fields.personId')}</th>
+            <th scope="col">{common('fields.fieldKey')}</th>
+            <th scope="col">{t('newValue')}</th>
+            <th scope="col">{t('requestedOn')}</th>
+            <th scope="col">{common('fields.status')}</th>
+            <th scope="col">{common('fields.reason')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((change) => (
+            <tr key={change.id}>
+              <th scope="row">{change.personName}</th>
+              <td>{common(`fields.${change.fieldKey}`)}</td>
+              <td>{change.requestedValue ?? t('valueRemoved')}</td>
+              <td>{formatDay(change.createdAt, locale)}</td>
+              <td>
+                <StatusBadge
+                  status={change.status}
+                  state={change.status === 'PENDING_APPROVAL' ? 'due' : undefined}
+                  label={common(`values.${change.status}`)}
+                />
+                {reviewable(change) ? (
+                  <button type="button" className="cq-btn-link" onClick={() => onReview(change)}>
+                    {t('reviewOf', {
+                      field: common(`fields.${change.fieldKey}`),
+                      name: change.personName,
+                    })}
+                  </button>
+                ) : null}
+              </td>
+              <td>{change.reason}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+export function ProfileChangesPanel({
+  changes,
+  after,
+}: {
+  changes: ReturnType<typeof useProfileChanges>;
+  after: () => Promise<unknown>;
+}) {
+  const t = useTranslations('pages.personnel');
+  const common = useTranslations('pages.nativeHr');
+  const me = useMe();
+  const [reviewing, setReviewing] = useState<NamedChange | null>(null);
+  return (
+    <NativePanel
+      title="changeRequests"
+      phase={changes.phase}
+      refreshing={changes.refreshing}
+      error={changes.error}
+      reload={changes.load}
+      more={changes.data?.nextCursor ? changes.more : undefined}
+    >
+      <FormField label={common('fields.status')}>
+        <select value={changes.status} onChange={(event) => changes.setStatus(event.target.value)}>
+          <option value="">{common('all')}</option>
           {ProfileChangeStatusSchema.options.map((option) => (
             <option key={option} value={option}>
-              {t(`values.${option}`)}
+              {common(`values.${option}`)}
             </option>
           ))}
         </select>
       </FormField>
-      <NativePanel
-        title="changeRequests"
-        phase={resource.phase}
-        empty={!resource.data?.items.length}
-        reload={resource.load}
-        more={resource.data?.nextCursor ? resource.more : undefined}
-      >
-        <ul className="cq-list-stack">
-          {resource.data?.items.map((item) => (
-            <li key={item.id} className="cq-list-item">
-              <strong>
-                {t(`fields.${item.fieldKey}`)} · {t(`values.${item.status}`)}
-              </strong>
-              <NativeFacts
-                values={{
-                  personId: item.personId,
-                  requestedValue: item.requestedValue,
-                  expectedRevision: item.expectedRevision,
-                  reason: item.reason,
-                }}
-              />
-              {item.status === 'CONFLICT' ? <p role="status">{t('conflict')}</p> : null}
-              {item.status === 'PENDING_APPROVAL' && item.personId !== session?.profile?.id ? (
-                <details>
-                  <summary>{t('review')}</summary>
-                  <NativeForm
-                    path={`/v1/personnel/changes/${item.id}/review`}
-                    inputSchema={ReviewProfileChangeSchema}
-                    responseSchema={ProfileChangeSchema}
-                    fields={[
-                      { key: 'decision', options: ['APPROVE', 'REJECT'] },
-                      { key: 'reason', type: 'textarea' },
-                    ]}
-                    after={resource.load}
-                    submitLabel="review"
-                  />
-                </details>
-              ) : null}
-            </li>
-          ))}
-        </ul>
-      </NativePanel>
-    </>
+      {changes.data?.items.length ? (
+        <ChangeTable
+          items={changes.data.items}
+          reviewable={(change) =>
+            me.can('profile.approve') &&
+            change.status === 'PENDING_APPROVAL' &&
+            change.personId !== me.id
+          }
+          onReview={setReviewing}
+        />
+      ) : (
+        <p>{t('noChanges')}</p>
+      )}
+      {reviewing ? (
+        <ProfileReview
+          key={reviewing.id}
+          change={reviewing}
+          after={after}
+          onDone={() => setReviewing(null)}
+        />
+      ) : null}
+    </NativePanel>
   );
 }

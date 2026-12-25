@@ -1,6 +1,7 @@
 /** Immutable lifecycle instance activation and bounded scoped reads. */
 import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
+  CancelLifecycleInstanceSchema,
   CreateLifecycleInstanceSchema,
   LifecycleDefinitionSchema,
   LifecycleInstanceQuerySchema,
@@ -16,13 +17,16 @@ import { cursorPage, cursorSqlWhere } from '../../persistence/queries/cursor-pag
 import { parseRequest } from '../../platform/http/validation/zod-validation.pipe.js';
 import { lockPersonWrites } from '../../platform/transactions/transaction-lock.helper.js';
 import { AuditHelper } from '../audit/public.js';
-import { AssignmentHelper, CapabilityHelper } from '../people/public.js';
+import { AssignmentHelper, CapabilityHelper, personNames } from '../people/public.js';
+import { withResponsibleNames } from './responsible-names.js';
 import { addLifecycleDays, lifecycleDate } from './lifecycle-date.js';
 import { orderedLifecycleTasks } from './lifecycle-definition.js';
+import { assertResponsibleTargetsExist, taskResponsibility } from './lifecycle-responsibility.js';
 import {
   assertLifecycleActivationScope,
   assertLifecycleInstanceScope,
   lifecycleInstanceScope,
+  responsibleWithoutAccess,
 } from './lifecycle-scope.js';
 
 type ActivationOptions = { automationRuleId?: string };
@@ -99,27 +103,9 @@ function snapshotTaskDtos(snapshot: Prisma.JsonValue, tasks: TaskRow[]) {
     .map(taskDto);
 }
 
-type OrderedTask = ReturnType<typeof orderedLifecycleTasks>[number];
-
-function taskResponsibility(task: OrderedTask, subjectPersonId: string) {
-  if (task.responsibleKind === 'SUBJECT') {
-    return { responsiblePersonId: subjectPersonId, responsibleGroupId: null };
-  }
-  if (task.responsibleKind === 'PERSON') {
-    return { responsiblePersonId: task.responsibleId, responsibleGroupId: null };
-  }
-  return { responsiblePersonId: null, responsibleGroupId: task.responsibleId };
-}
-
-function responsibilityTargets(tasks: OrderedTask[], subjectPersonId: string) {
-  const people = new Set<string>();
-  const groups = new Set<string>();
-  for (const task of tasks) {
-    const target = taskResponsibility(task, subjectPersonId);
-    if (target.responsiblePersonId) people.add(target.responsiblePersonId);
-    if (target.responsibleGroupId) groups.add(target.responsibleGroupId);
-  }
-  return { personIds: [...people], groupIds: [...groups] };
+function statusWhere(status: 'ACTIVE' | 'FINISHED' | undefined) {
+  if (!status) return Prisma.sql`TRUE`;
+  return status === 'ACTIVE' ? Prisma.sql`i.status = 'ACTIVE'` : Prisma.sql`i.status <> 'ACTIVE'`;
 }
 
 @Injectable()
@@ -198,23 +184,19 @@ export class LifecycleInstanceService {
         return {
           ...instanceDto(existing),
           tasks: snapshotTaskDtos(existing.snapshot, existing.tasks),
+          responsibleWithoutAccess: await this.withoutAccess(actorId, existing.id, tx),
         };
       }
       const template = await tx.lifecycleTemplate.findUnique({ where: { id: input.templateId } });
       if (!template || template.status !== 'ACTIVE') {
-        throw new ConflictException('Lifecycle instance requires an active template.');
+        throw new ConflictException({
+          code: 'LIFECYCLE_TEMPLATE_INACTIVE',
+          message: 'Only an active template can start a checklist. Choose the current version.',
+        });
       }
       const definition = LifecycleDefinitionSchema.parse(template.definition);
       const ordered = orderedLifecycleTasks(definition);
-      const { personIds: personTargets, groupIds: groupTargets } = responsibilityTargets(
-        ordered,
-        input.personId,
-      );
-      const peopleCount = await tx.person.count({ where: { id: { in: personTargets } } });
-      const groupsCount = await tx.taskGroup.count({ where: { id: { in: groupTargets } } });
-      if (peopleCount !== personTargets.length || groupsCount !== groupTargets.length) {
-        throw new ConflictException('Lifecycle task responsibility target no longer exists.');
-      }
+      await assertResponsibleTargetsExist(tx, ordered);
       const snapshot = {
         template: {
           code: template.code,
@@ -270,7 +252,11 @@ export class LifecycleInstanceService {
         },
         tx,
       );
-      return { ...instanceDto(instance), tasks: tasks.map(taskDto) };
+      return {
+        ...instanceDto(instance),
+        tasks: tasks.map(taskDto),
+        responsibleWithoutAccess: await this.withoutAccess(actorId, instance.id, tx),
+      };
     });
   }
 
@@ -328,11 +314,44 @@ export class LifecycleInstanceService {
       WHERE ${lifecycleInstanceScope(actorId)}
         AND (${input.personId ? Prisma.sql`i."personId" = ${input.personId}` : Prisma.sql`TRUE`})
         AND (${input.assignmentId ? Prisma.sql`i."assignmentId" = ${input.assignmentId}` : Prisma.sql`TRUE`})
+        AND (${statusWhere(input.status)})
         AND ${cursorSqlWhere('createdAt', Prisma.sql`i."createdAt"`, Prisma.sql`i.id`, input.cursor)}
       ORDER BY i."createdAt" ASC, i.id ASC
       LIMIT ${input.limit + 1}
     `);
-    return cursorPage(rows, input.limit, 'createdAt', (row) => row.createdAt, instanceDto);
+    const page = cursorPage(rows, input.limit, 'createdAt', (row) => row.createdAt, instanceDto);
+    const names = await personNames(
+      this.prisma,
+      page.items.map((item) => item.personId),
+    );
+    const counts = page.items.length
+      ? await this.prisma.lifecycleTask.groupBy({
+          by: ['instanceId', 'status'],
+          where: { instanceId: { in: page.items.map((item) => item.id) } },
+          _count: { _all: true },
+        })
+      : [];
+    return {
+      ...page,
+      items: page.items.map((item) => {
+        const own = counts.filter((count) => count.instanceId === item.id);
+        return {
+          ...item,
+          personName: names.get(item.personId),
+          tasksDone: own.find((count) => count.status === 'DONE')?._count._all ?? 0,
+          tasksTotal: own.reduce((sum, count) => sum + count._count._all, 0),
+        };
+      }),
+    };
+  }
+
+  private async withoutAccess(
+    actorId: string,
+    instanceId: string,
+    db: Prisma.TransactionClient | PrismaService,
+  ) {
+    const managesAll = await this.capabilities.allows(actorId, 'lifecycle.manage', {}, db);
+    return responsibleWithoutAccess(db, instanceId, managesAll);
   }
 
   async detail(actorId: string, instanceId: string) {
@@ -345,9 +364,86 @@ export class LifecycleInstanceService {
     if (instance.tasks.length > 100) {
       throw new ConflictException('Lifecycle instance exceeds the task limit.');
     }
+    const without = await this.withoutAccess(actorId, instanceId, this.prisma);
+    const names = await personNames(this.prisma, [instance.personId, ...without]);
     return {
       ...instanceDto(instance),
-      tasks: snapshotTaskDtos(instance.snapshot, instance.tasks),
+      personName: names.get(instance.personId),
+      tasks: await withResponsibleNames(
+        this.prisma,
+        snapshotTaskDtos(instance.snapshot, instance.tasks),
+      ),
+      responsibleWithoutAccess: without,
+      responsibleWithoutAccessNames: without.map((id) => names.get(id) ?? ''),
     };
+  }
+
+  /** A checklist that is no longer needed; finished tasks and their history stay as they are. */
+  async cancel(actorId: string, instanceId: string, payload: unknown) {
+    const { reason } = parseRequest(CancelLifecycleInstanceSchema, payload);
+    return this.prisma.$transaction(async (tx) => {
+      await assertLifecycleInstanceScope(tx, actorId, instanceId);
+      const current = await this.lockInstance(tx, instanceId);
+      if (current.status === 'CANCELLED') return instanceDto(current);
+      if (current.status === 'COMPLETE')
+        throw new ConflictException({
+          code: 'LIFECYCLE_INSTANCE_COMPLETE',
+          message: 'This checklist is already complete and cannot be cancelled.',
+        });
+      return instanceDto(await this.writeCancellation(tx, actorId, current, reason));
+    });
+  }
+
+  /**
+   * Ends an automatic checklist whose date no longer applies. Its event key is released, so the
+   * rule can start again if the old date comes back.
+   */
+  async cancelSuperseded(actorId: string, instanceId: string) {
+    await this.prisma.$transaction(async (tx) => {
+      const current = await this.lockInstance(tx, instanceId);
+      if (current.status !== 'ACTIVE') return;
+      await this.writeCancellation(
+        tx,
+        actorId,
+        current,
+        'The date that started this checklist no longer applies.',
+        `${current.eventKey}:superseded:${current.id}`,
+      );
+    });
+  }
+
+  private async lockInstance(tx: Prisma.TransactionClient, instanceId: string) {
+    await tx.$queryRaw(Prisma.sql`
+      SELECT id FROM lifecycle_instances WHERE id = ${instanceId} FOR UPDATE
+    `);
+    const instance = await tx.lifecycleInstance.findUnique({ where: { id: instanceId } });
+    if (!instance) throw new NotFoundException('Lifecycle instance not found.');
+    return instance;
+  }
+
+  private async writeCancellation(
+    tx: Prisma.TransactionClient,
+    actorId: string,
+    current: InstanceRow,
+    reason: string,
+    eventKey = current.eventKey,
+  ) {
+    const cancelled = await tx.lifecycleInstance.update({
+      where: { id: current.id },
+      data: { status: 'CANCELLED', eventKey },
+    });
+    await this.audit.appendAudit(
+      {
+        actorId,
+        action: 'LIFECYCLE_INSTANCE_CANCELLED',
+        entityType: 'LifecycleInstance',
+        entityId: current.id,
+        before: { status: current.status, eventKey: current.eventKey },
+        after: { status: 'CANCELLED', eventKey },
+        reason,
+      },
+      tx,
+    );
+    return cancelled;
   }
 }

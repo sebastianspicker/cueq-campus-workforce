@@ -11,7 +11,6 @@ import { PrismaService } from '../../persistence/prisma.service.js';
 import { WorkflowAssignmentHelper } from './workflow-assignment.helper.js';
 import { WorkflowDelegationCrudHelper } from './workflow-delegation-crud.helper.js';
 import { normalizeWorkflowAction } from './workflow-action-visibility.js';
-import * as operations from './workflow-runtime-operations.js';
 import {
   getWorkflowDetail,
   listWorkflowInbox,
@@ -54,21 +53,21 @@ export class WorkflowRuntimeService {
     input: WorkflowAssignmentInput,
     tx?: Prisma.TransactionClient,
   ): Promise<WorkflowAssignmentResult> {
-    return operations.buildWorkflowAssignment(this.dependencies(), input, tx);
+    return this.assignmentHelper.buildWorkflowAssignment(input, tx);
   }
 
   async listPolicies(): Promise<WorkflowPolicy[]> {
-    return operations.listWorkflowPolicies(this.dependencies());
+    return this.assignmentHelper.listPolicies();
   }
 
   async getPolicy(type: WorkflowType): Promise<WorkflowPolicy | null> {
-    return operations.getWorkflowPolicy(this.dependencies(), type);
+    return this.assignmentHelper.getPolicy(type);
   }
 
   async listPolicyHistory(
     type: WorkflowType,
   ): Promise<{ entries: WorkflowPolicy[]; total: number }> {
-    return operations.listWorkflowPolicyHistory(this.dependencies(), type);
+    return this.assignmentHelper.listPolicyHistory(type);
   }
 
   async upsertPolicy(
@@ -76,45 +75,38 @@ export class WorkflowRuntimeService {
     payload: WorkflowPolicyUpsert,
     actorId?: string,
   ): Promise<WorkflowPolicy> {
-    return operations.upsertWorkflowPolicy(this.dependencies(), type, payload, actorId);
+    return this.assignmentHelper.upsertPolicy(type, payload, actorId);
   }
 
   async escalateOverdueWorkflows(now = new Date()) {
-    return operations.escalateOverdueWorkflows(this.dependencies(), now);
+    return this.assignmentHelper.escalateOverdueWorkflows(now);
+  }
+
+  async listDelegationCandidates(query: { delegatorId: string; workflowType?: WorkflowType }) {
+    return this.delegationCrud.listCandidates(query);
   }
 
   async listDelegations(query: { delegatorId?: string; workflowType?: WorkflowType }) {
-    return operations.listWorkflowDelegations(this.dependencies(), query);
+    return this.delegationCrud.listDelegations(query);
   }
 
   async createDelegation(
     actorId: string,
     payload: Parameters<WorkflowDelegationCrudHelper['createDelegation']>[1],
   ) {
-    return operations.createWorkflowDelegation(this.dependencies(), actorId, payload);
+    return this.delegationCrud.createDelegation(actorId, payload);
   }
 
   async updateDelegation(
     actorId: string,
     id: string,
     payload: Parameters<WorkflowDelegationCrudHelper['updateDelegation']>[2],
+    ownerId?: string,
   ) {
-    return operations.updateWorkflowDelegation(this.dependencies(), actorId, id, payload);
+    return this.delegationCrud.updateDelegation(actorId, id, payload, ownerId);
   }
 
-  async deleteDelegation(actorId: string, id: string) {
-    return operations.deleteWorkflowDelegation(this.dependencies(), actorId, id);
-  }
-
-  private dependencies(): WorkflowRuntimeDependencies {
-    return {
-      assignmentHelper: this.assignmentHelper,
-      delegationCrud: this.delegationCrud,
-    };
+  async deleteDelegation(actorId: string, id: string, ownerId?: string) {
+    return this.delegationCrud.deleteDelegation(actorId, id, ownerId);
   }
 }
-
-export type WorkflowRuntimeDependencies = {
-  assignmentHelper: WorkflowAssignmentHelper;
-  delegationCrud: WorkflowDelegationCrudHelper;
-};

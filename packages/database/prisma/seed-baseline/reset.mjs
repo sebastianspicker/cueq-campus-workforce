@@ -1,8 +1,8 @@
-import { assertDisposableDatabase } from './disposable-database.mjs';
+import { assertSeedableDatabase } from './disposable-database.mjs';
 
 /** Removes dependent baseline seed data in foreign-key-safe order; this is destructive for the connected database. */
 export async function resetBaseline(prisma) {
-  assertDisposableDatabase(process.env.DATABASE_URL);
+  await assertSeedableDatabase(prisma, process.env.DATABASE_URL);
   await prisma.webhookDispatchJobItem.deleteMany();
   await prisma.webhookDispatchJob.deleteMany();
   await prisma.webhookDelivery.deleteMany();
@@ -51,6 +51,7 @@ export async function resetBaseline(prisma) {
   await prisma.employmentGroup.deleteMany();
   await prisma.holidayCalendar.deleteMany();
   await prisma.timeType.deleteMany();
+  await prisma.defaultCapability.deleteMany();
   await prisma.person.deleteMany();
   await prisma.workTimeModel.deleteMany();
   await prisma.organizationUnit.deleteMany();

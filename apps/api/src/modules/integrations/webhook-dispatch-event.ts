@@ -8,7 +8,7 @@ import {
   claimWebhookEvent,
   finalizeSkippedWebhookEvent,
   finalizeWebhookDeliveries,
-  releaseWebhookClaimForConfigurationFault,
+  finalizeConfigurationFault,
   renewWebhookClaim,
   type DispatchableOutboxEvent,
 } from './webhook-dispatch-claim.js';
@@ -43,7 +43,7 @@ export async function dispatchWebhookEvent(
   let claimUntil = await claimWebhookEvent(prisma, event, now, settings.claimLeaseMs);
   if (!claimUntil) return 'UNCLAIMED';
 
-  const endpoints = await activeEndpointsForEvent(prisma.webhookEndpoint, event.eventType);
+  const endpoints = await activeEndpointsForEvent(prisma.webhookEndpoint, event);
   if (endpoints.length === 0) {
     await prisma.$transaction(async (tx) => {
       await input.finalize(tx, 'SKIPPED');
@@ -52,16 +52,17 @@ export async function dispatchWebhookEvent(
     return 'SKIPPED';
   }
 
-  const targets = await deliveryTargets(prisma.webhookDelivery, event.id, endpoints);
-  const signingSecrets = signingSecretsForTargets(targets, decrypt, WEBHOOK_CONFIGURATION_ERROR);
-  if (!signingSecrets) {
+  const { targets, attempt } = await deliveryTargets(prisma.webhookDelivery, event.id, endpoints);
+  const signingSecrets = signingSecretsForTargets(targets, decrypt);
+  if (targets.length > 0 && signingSecrets.size === 0) {
     await prisma.$transaction(async (tx) => {
       await input.finalize(tx, 'CONFIGURATION_FAULT');
-      await releaseWebhookClaimForConfigurationFault(
+      await finalizeConfigurationFault(
         tx,
         event,
         claimUntil as Date,
         WEBHOOK_CONFIGURATION_ERROR,
+        settings.maxAttempts,
       );
       await auditHelper.appendAudit(
         {
@@ -69,7 +70,10 @@ export async function dispatchWebhookEvent(
           action: 'WEBHOOK_DISPATCH_CONFIGURATION_FAULT',
           entityType: 'DomainEventOutbox',
           entityId: event.id,
-          after: { error: WEBHOOK_CONFIGURATION_ERROR, rescheduled: true },
+          after: {
+            error: WEBHOOK_CONFIGURATION_ERROR,
+            rescheduled: event.attempts + 1 < settings.maxAttempts,
+          },
         },
         tx,
       );
@@ -80,6 +84,7 @@ export async function dispatchWebhookEvent(
   const delivery = await deliverWebhookTargets({
     event,
     endpoints: targets,
+    attempt,
     signingSecrets,
     initialClaimUntil: claimUntil,
     timeoutMs: settings.timeoutMs,

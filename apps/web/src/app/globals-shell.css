@@ -1,0 +1,370 @@
+/* App frame: board-green top bar, second level only where an area has several pages. */
+.cq-skip-link {
+  position: fixed;
+  z-index: 60;
+  top: 0.75rem;
+  left: 0.75rem;
+  padding: 0.6rem 1rem;
+  background: var(--cq-chalk);
+  color: var(--cq-on-chalk);
+  font-weight: 650;
+  transform: translateY(-200%);
+}
+
+.cq-skip-link:focus {
+  transform: none;
+}
+
+.cq-top {
+  position: sticky;
+  z-index: 20;
+  top: 0;
+  display: flex;
+  min-height: 4.25rem;
+  align-items: stretch;
+  gap: clamp(1rem, 2.5vw, 2.5rem);
+  padding-inline: var(--cq-gutter);
+  background: var(--cq-board);
+  color: var(--cq-on-board-muted);
+}
+
+.cq-top :focus-visible {
+  outline-color: var(--cq-chalk);
+  outline-offset: -4px;
+}
+
+.cq-brand-mark {
+  display: grid;
+  flex: 0 0 auto;
+  align-items: center;
+}
+
+.cq-brand-mark svg {
+  width: 5.75rem;
+  fill: none;
+  stroke: var(--cq-on-board);
+  stroke-linejoin: round;
+  stroke-width: 8.5;
+}
+
+.cq-brand-mark .cq-brand-stem {
+  stroke: var(--cq-chalk);
+  stroke-width: 9.5;
+}
+
+.cq-areas,
+.cq-top-tools {
+  display: flex;
+  align-items: stretch;
+}
+
+.cq-top-tools {
+  margin-left: auto;
+}
+
+.cq-areas a,
+.cq-top-tools a,
+.cq-top-button {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  /* Seven areas have to fit from 78rem on; below that they move into the menu. */
+  padding: 0 clamp(0.375rem, 4vw - 2.75rem, 1rem);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font-weight: 560;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.cq-areas a:hover,
+.cq-top-tools a:hover,
+.cq-top-button:hover:not(:disabled) {
+  background: rgb(0 0 0 / 22%);
+  color: var(--cq-on-board);
+}
+
+.cq-areas a[data-active],
+.cq-top-tools a[aria-current] {
+  box-shadow: inset 0 -5px 0 var(--cq-chalk);
+  color: var(--cq-on-board);
+}
+
+/* What waits for the reader: chalk, like everything that is their turn */
+.cq-count {
+  min-width: 1.5rem;
+  padding: 0 0.375rem;
+  border-radius: 0.75rem;
+  background: var(--cq-chalk);
+  color: var(--cq-on-chalk);
+  font-size: 0.875rem;
+  font-weight: 680;
+  line-height: 1.5rem;
+  text-align: center;
+}
+
+.cq-account-name {
+  color: var(--cq-on-board);
+  font-weight: 650;
+}
+
+.cq-account-menu {
+  display: none;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.cq-glyph {
+  width: 1.25rem;
+  height: 1.25rem;
+  flex: 0 0 auto;
+  fill: none;
+  stroke: currentcolor;
+  stroke-linecap: round;
+  stroke-width: 2;
+}
+
+.cq-pages {
+  display: flex;
+  overflow-x: auto;
+  gap: 1.75rem;
+  padding-inline: var(--cq-gutter);
+  border-bottom: 1px solid var(--cq-border);
+  background: var(--cq-surface-subtle);
+}
+
+.cq-pages a {
+  padding-block: 0.8rem 0.65rem;
+  border-bottom: 3px solid transparent;
+  color: var(--cq-text-muted);
+  font-weight: 560;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.cq-pages a:hover {
+  color: var(--cq-text);
+}
+
+.cq-pages a[aria-current] {
+  border-color: var(--cq-text);
+  color: var(--cq-text);
+  font-weight: 680;
+}
+
+.cq-pages .cq-count {
+  display: inline-block;
+  margin-left: 0.5rem;
+}
+
+.cq-pages a:focus-visible {
+  outline-offset: -3px;
+}
+
+.cq-session-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.25rem;
+  padding: 0.75rem var(--cq-gutter);
+  background: var(--cq-chalk);
+  color: var(--cq-on-chalk);
+  font-weight: 650;
+}
+
+.cq-session-alert button {
+  border-color: var(--cq-on-chalk);
+  color: var(--cq-on-chalk);
+}
+
+.cq-main {
+  padding: 2.25rem var(--cq-gutter) 5rem;
+  outline: 0;
+}
+
+/* Menu and account share one panel; on small screens it is the whole navigation. */
+.cq-panel-scrim {
+  position: fixed;
+  z-index: 30;
+  inset: 0;
+  background: rgb(15 33 27 / 55%);
+}
+
+.cq-side-panel {
+  position: fixed;
+  z-index: 31;
+  top: 4.25rem;
+  right: 0;
+  overflow-y: auto;
+  width: min(24rem, 100%);
+  max-height: calc(100dvh - 4.25rem);
+  background: var(--cq-surface);
+  color: var(--cq-text);
+}
+
+.cq-panel-areas {
+  display: none;
+  padding: 0.5rem 1.5rem;
+}
+
+.cq-panel-areas p {
+  padding-top: 1.125rem;
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+
+.cq-panel-areas a {
+  display: flex;
+  min-height: 2.75rem;
+  align-items: center;
+  border-bottom: 1px solid var(--cq-border-soft);
+  text-decoration: none;
+}
+
+.cq-panel-areas a[aria-current] {
+  box-shadow: inset 5px 0 0 var(--cq-accent);
+  font-weight: 680;
+  padding-left: 1rem;
+}
+
+.cq-panel-account {
+  display: grid;
+  gap: 0.875rem;
+  padding: 1.5rem;
+}
+
+.cq-panel-account strong {
+  display: block;
+  font-size: 1.25rem;
+}
+
+.cq-panel-account > a {
+  padding-block: 0.625rem;
+  font-weight: 650;
+}
+
+.cq-assignment-context {
+  display: grid;
+  gap: 0.375rem;
+}
+
+.cq-assignment-context label {
+  font-weight: 650;
+}
+
+.cq-command-scrim {
+  position: fixed;
+  z-index: 50;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  inset: 0;
+  padding: min(12vh, 6rem) 1rem 1rem;
+  background: rgb(15 33 27 / 55%);
+}
+
+.cq-command-palette {
+  overflow: hidden;
+  width: min(36rem, 100%);
+  background: var(--cq-surface);
+}
+
+.cq-command-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.5rem 0.5rem 0.5rem 1.125rem;
+  border-bottom: 3px solid var(--cq-text);
+}
+
+.cq-command-input-wrap input {
+  border: 0;
+  font-size: 1.1875rem;
+}
+
+.cq-command-input-wrap input:focus {
+  outline: 0;
+}
+
+.cq-command-close {
+  display: grid;
+  padding: 0.625rem;
+  border-color: transparent;
+  background: transparent;
+  color: var(--cq-text);
+}
+
+.cq-command-results {
+  overflow-y: auto;
+  max-height: 24rem;
+}
+
+.cq-command-item {
+  display: block;
+  width: 100%;
+  padding-inline: 1.125rem;
+  border: 0;
+  border-bottom: 1px solid var(--cq-border-soft);
+  border-radius: 0;
+  background: transparent;
+  color: var(--cq-text);
+  font-weight: 560;
+  text-align: left;
+}
+
+.cq-command-item:hover:not(:disabled),
+.cq-command-item:focus-visible {
+  outline-offset: -3px;
+  background: var(--cq-surface-subtle);
+}
+
+.cq-command-empty {
+  padding: 1.25rem 1.125rem;
+  color: var(--cq-text-muted);
+}
+
+@media (width <= 78rem) {
+  .cq-areas,
+  .cq-account-name {
+    display: none;
+  }
+
+  .cq-account-menu {
+    display: flex;
+    color: var(--cq-on-board);
+  }
+
+  .cq-panel-areas {
+    display: block;
+  }
+
+  .cq-panel-account {
+    border-top: 3px solid var(--cq-text);
+    margin-top: 1.5rem;
+  }
+}
+
+@media (width <= 45rem) {
+  .cq-top {
+    min-height: 3.75rem;
+  }
+
+  .cq-side-panel {
+    top: 3.75rem;
+    max-height: calc(100dvh - 3.75rem);
+  }
+
+  .cq-top-button:first-child span {
+    position: absolute;
+    overflow: hidden;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+
+  .cq-main {
+    padding-block: 1.5rem 3rem;
+  }
+}

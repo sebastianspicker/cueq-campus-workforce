@@ -3,6 +3,7 @@ import { UnauthorizedException } from '@nestjs/common';
 import type { IdentityProviderPort } from './identity-provider.port.js';
 import type { VerifiedIdentity } from './auth.types.js';
 import { MOCK_IDENTITIES } from './mock-identity-catalog.js';
+import { isDevelopmentOrTest } from '../runtime-environment.js';
 
 function requiredClaim(claims: Record<string, unknown>, name: 'sub' | 'email'): string {
   const value = String(claims[name] ?? '');
@@ -46,6 +47,15 @@ const NAMED_TOKENS = new Map<string, Record<string, unknown>>([
 
 /** Decodes named or encoded mock tokens into the same identity contract as live providers. */
 export class MockIdentityProviderAdapter implements IdentityProviderPort {
+  assertConfigured(): void {
+    if (!isDevelopmentOrTest()) {
+      throw new Error(
+        'Insecure auth configuration: mock auth provider is disabled outside development and test. ' +
+          'Set AUTH_PROVIDER to oidc or saml.',
+      );
+    }
+  }
+
   async verifyAccessToken(token: string): Promise<VerifiedIdentity> {
     const named = NAMED_TOKENS.get(token);
     if (named) {

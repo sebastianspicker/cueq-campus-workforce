@@ -16,13 +16,18 @@ export type ViolationCode =
   | 'ROLE_FORBIDDEN'
   | 'UNSUPPORTED_ACTION'
   | 'NEGATIVE_WEEKLY_HOURS'
-  | 'OVERLAP';
+  | 'OVERLAP'
+  | 'TIME_EVALUATION_LIMIT_EXCEEDED'
+  | 'INVALID_SURCHARGE_WINDOW';
 
 /** Known warning codes emitted by the core domain. */
-export type WarningCode = 'MAX_DAILY_HOURS_EXTENDED_RANGE';
+export type WarningCode =
+  | 'MAX_DAILY_HOURS_EXTENDED_RANGE'
+  | 'MAX_WEEKLY_HOURS_EXTENDED_RANGE'
+  | 'AVERAGE_WEEKLY_HOURS_EXCEEDED';
 
 export interface RuleViolation {
-  code: ViolationCode | (string & {});
+  code: ViolationCode;
   severity: RuleViolationSeverity;
   message: string;
   ruleId?: string;
@@ -33,20 +38,6 @@ export interface RuleViolation {
 export interface DomainWarning {
   code: WarningCode | (string & {});
   message: string;
-  context?: Record<string, unknown>;
-}
-
-export type PlausibilityIssueCode =
-  | 'OVERLAP'
-  | 'NEGATIVE_DURATION'
-  | 'MISSING_END'
-  | 'INVALID_INTERVAL';
-
-export interface PlausibilityIssue {
-  code: PlausibilityIssueCode;
-  severity: 'ERROR' | 'WARNING';
-  message: string;
-  index?: number;
   context?: Record<string, unknown>;
 }
 
@@ -64,6 +55,8 @@ export interface ChecklistFinding {
   workflowId?: string;
   from?: string;
   to?: string;
+  /** Calendar date of the finding, when it is about a day rather than a time. */
+  day?: string;
 }
 
 export interface ChecklistItem {
@@ -71,6 +64,8 @@ export interface ChecklistItem {
   label: string;
   severity: ChecklistSeverity;
   status: ChecklistStatus;
+  /** How many cases the item found; `findings` may list only the first of them. */
+  count: number;
   details?: string;
   findings?: ChecklistFinding[];
 }

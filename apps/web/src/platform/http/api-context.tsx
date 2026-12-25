@@ -2,10 +2,10 @@
 
 /** Client API configuration context; stored endpoint values are convenience settings, not a trust boundary. */
 
-import { createContext, useContext, useMemo, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { createApiFetch, createApiRequest, type ApiFetch, type ApiRequest } from './api-client';
-import { describeApiError } from './api-error-message';
+import { apiErrorTexts } from './api-error-message';
 import { normalizeApiBaseUrl } from './api-url-policy';
 
 const SESSION_ENDPOINT_SLOT = 'cq-api-base-url';
@@ -48,6 +48,9 @@ interface ApiContextValue {
   apiRequest: ApiRequest;
 }
 
+/** Memory only, never stored: switching the language remounts the provider. */
+let tabToken = '';
+
 const ApiContext = createContext<ApiContextValue | null>(null);
 
 interface ApiProviderProps {
@@ -61,8 +64,11 @@ export function ApiProvider({ children }: ApiProviderProps) {
   );
   const [token, setTokenState] = useState(() => {
     writeSessionValue(LEGACY_SESSION_TOKEN_SLOT, '');
-    return '';
+    return tabToken;
   });
+  useEffect(() => {
+    tabToken = token;
+  }, [token]);
 
   const value = useMemo<ApiContextValue>(() => {
     const setApiBaseUrl = (nextValue: string) => {
@@ -86,9 +92,7 @@ export function ApiProvider({ children }: ApiProviderProps) {
       setToken,
       connectionKey: `${apiBaseUrl}|${token}`,
       apiFetch: createApiFetch(apiBaseUrl, token),
-      apiRequest: createApiRequest(apiBaseUrl, token, (status, payload) =>
-        describeApiError(tApiErrors, status, payload),
-      ),
+      apiRequest: createApiRequest(apiBaseUrl, token, apiErrorTexts(tApiErrors)),
     };
   }, [apiBaseUrl, token, tApiErrors]);
 

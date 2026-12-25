@@ -20,7 +20,11 @@ export function PickerStatus({
       {phase === 'ready' && empty ? <p>{t('empty')}</p> : null}
       {phase !== 'loading' && phase !== 'ready' ? <p role="alert">{t(phase)}</p> : null}
       {phase === 'error' ? (
-        <button type="button" onClick={() => void onReload()}>
+        <button
+          type="button"
+          className="cq-btn-secondary cq-btn-sm"
+          onClick={() => void onReload()}
+        >
           {t('reload')}
         </button>
       ) : null}

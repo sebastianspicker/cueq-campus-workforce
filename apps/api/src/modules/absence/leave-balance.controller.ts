@@ -6,7 +6,10 @@ import type { AuthenticatedIdentity } from '../../platform/auth/auth.types.js';
 import { Authenticated } from '../../platform/auth/decorators/authenticated.decorator.js';
 import { CurrentUser } from '../../platform/auth/decorators/current-user.decorator.js';
 import { AbsenceDomainService } from './absence-domain.service.js';
-import { LeaveBalanceDto } from './absence.dto.js';
+import { LeaveBalanceDto, LeavePreviewDto } from './absence.dto.js';
+import { LeaveBalanceHelper } from './leave-balance.helper.js';
+import { ApiContract } from '../../platform/http/api-contract.decorator.js';
+import { LeaveBalanceQuerySchema, LeavePreviewQuerySchema } from '@cueq/contracts';
 
 const YEAR_PATTERN = /^\d{4}$/;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
@@ -18,7 +21,26 @@ const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 export class LeaveBalanceController {
   constructor(
     @Inject(AbsenceDomainService) private readonly absenceService: AbsenceDomainService,
+    @Inject(LeaveBalanceHelper) private readonly balances: LeaveBalanceHelper,
   ) {}
+
+  @ApiContract({ query: LeaveBalanceQuerySchema })
+  @Get()
+  @Authenticated()
+  @ApiOperation({ summary: 'Get the leave balance of a person, for HR and the current approver' })
+  @ApiOkResponse({ type: LeaveBalanceDto })
+  get(@CurrentUser() user: AuthenticatedIdentity, @Query() query: unknown) {
+    return this.balances.balanceFor(user, query);
+  }
+
+  @ApiContract({ query: LeavePreviewQuerySchema })
+  @Get('preview')
+  @Authenticated()
+  @ApiOperation({ summary: 'Preview what a leave range would cost and what would be left' })
+  @ApiOkResponse({ type: LeavePreviewDto })
+  preview(@CurrentUser() user: AuthenticatedIdentity, @Query() query: unknown) {
+    return this.balances.preview(user, query);
+  }
 
   @Get('me')
   @Authenticated()

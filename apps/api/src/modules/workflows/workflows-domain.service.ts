@@ -28,6 +28,10 @@ export class WorkflowsDomainService {
     @Inject(ClosingLockHelper) private readonly closingLockHelper: ClosingLockHelper,
   ) {}
 
+  async createMissingBooking(user: AuthenticatedIdentity, payload: unknown): Promise<unknown> {
+    return this.creationHelper.createMissingBooking(user, payload);
+  }
+
   async createBookingCorrection(user: AuthenticatedIdentity, payload: unknown): Promise<unknown> {
     return this.creationHelper.createBookingCorrection(user, payload);
   }
@@ -80,6 +84,10 @@ export class WorkflowsDomainService {
     query: { delegatorId?: string; workflowType?: string },
   ): Promise<unknown> {
     return queries.workflowDelegationsQuery(this.collaborators(), user, query);
+  }
+
+  async listDelegationCandidates(user: AuthenticatedIdentity, query: unknown): Promise<unknown> {
+    return queries.delegationCandidatesQuery(this.collaborators(), user, query);
   }
 
   async createWorkflowDelegation(user: AuthenticatedIdentity, payload: unknown): Promise<unknown> {

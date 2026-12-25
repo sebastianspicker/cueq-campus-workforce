@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { WorkspaceIcon } from '../WorkspaceIcon';
 import { ChromeGlyph } from './ChromeGlyph';
 import { navItemHref, navItemLabel } from './nav-items';
 import type { NavItem, WorkspaceMessages } from './types';
@@ -58,12 +57,21 @@ export function CommandPalette({
         onClose();
         return;
       }
-      if (event.key !== 'Tab') return;
       const focusable = Array.from(
         dialogRef.current?.querySelectorAll<HTMLElement>(
           'button:not([disabled]), input:not([disabled])',
         ) ?? [],
       );
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        // The arrows walk from the search field through the hits; Tab reaches everything.
+        const stops = focusable.filter((stop) => !stop.classList.contains('cq-command-close'));
+        const at = stops.indexOf(document.activeElement as HTMLElement);
+        const next = at + (event.key === 'ArrowDown' ? 1 : -1);
+        event.preventDefault();
+        stops[(next + stops.length) % stops.length]?.focus();
+        return;
+      }
+      if (event.key !== 'Tab') return;
       const first = focusable[0];
       const last = focusable.at(-1);
       if (event.shiftKey && document.activeElement === first) {
@@ -123,14 +131,15 @@ export function CommandPalette({
               className="cq-command-item"
               onClick={() => activate(id, item)}
             >
-              {item ? <WorkspaceIcon name={item.icon} /> : <ChromeGlyph name="moon" />}
-              <span>{label}</span>
+              {label}
             </button>
           ))}
-          {results.length === 0 ? (
-            <p className="cq-command-empty">{messages.commandNoResults}</p>
-          ) : null}
         </div>
+        <p role="status" className={results.length ? 'cq-sr-only' : 'cq-command-empty'}>
+          {results.length
+            ? `${results.length} ${messages.commandCount}`
+            : messages.commandNoResults}
+        </p>
       </div>
     </div>
   );

@@ -55,6 +55,8 @@ model Person {
   externalHrRecords             ExternalHrRecord[]
   personnelRelationships        PersonnelRelationship[] @relation("PersonnelRelationshipSubject")
   relatedPersonnelRelationships PersonnelRelationship[] @relation("PersonnelRelationshipRelated")
+  workflowsAbout                WorkflowInstance[]      @relation("WorkflowSubject")
+  enabledDefaultCapabilities    DefaultCapability[]
   createdAt                     DateTime                @default(now())
   updatedAt                     DateTime                @updatedAt
 
@@ -88,6 +90,7 @@ model OrganizationUnit {
   personnelDocuments       PersonnelDocument[]
   lifecycleInstances       LifecycleInstance[]
   lifecycleAutomationRules LifecycleAutomationRule[]
+  closingPeriods           ClosingPeriod[]
   createdAt                DateTime                  @default(now())
   updatedAt                DateTime                  @updatedAt
 
@@ -393,6 +396,8 @@ model WorkflowInstance {
   type            WorkflowType
   status          WorkflowStatus        @default(PENDING)
   requesterId     String /// Person who initiated the request
+  subjectPersonId String? /// Person the request is about; never decides it
+  subjectPerson   Person?               @relation("WorkflowSubject", fields: [subjectPersonId], references: [id], onDelete: Restrict)
   assignmentId    String?
   assignment      EmploymentAssignment? @relation(fields: [assignmentId], references: [id])
   approverId      String? /// Current/final approver
@@ -415,6 +420,8 @@ model WorkflowInstance {
   @@index([approverId, status])
   @@index([requesterId, status])
   @@index([assignmentId, createdAt, id])
+  @@index([subjectPersonId, status])
+  @@index([createdAt, id])
   @@map("workflow_instances")
 }
 
@@ -476,22 +483,25 @@ model WorkflowDelegationRule {
 // ---------------------------------------------------------------------------
 
 model ClosingPeriod {
-  id                 String             @id @default(cuid())
-  organizationUnitId String? /// null = global
-  periodStart        DateTime
-  periodEnd          DateTime
-  status             ClosingStatus      @default(OPEN)
-  leadApprovedAt     DateTime?
-  leadApprovedById   String?
-  hrApprovedAt       DateTime?
-  hrApprovedById     String?
-  lockedAt           DateTime?
-  lockSource         ClosingLockSource?
-  closedAt           DateTime?
-  closedById         String?
-  exportRuns         ExportRun[]
-  createdAt          DateTime           @default(now())
-  updatedAt          DateTime           @updatedAt
+  id                         String             @id @default(cuid())
+  organizationUnitId         String? /// null = global
+  organizationUnit           OrganizationUnit?  @relation(fields: [organizationUnitId], references: [id], onDelete: Restrict)
+  periodStart                DateTime
+  periodEnd                  DateTime
+  status                     ClosingStatus      @default(OPEN)
+  leadApprovedAt             DateTime?
+  leadApprovedById           String?
+  leadApprovalOverrideReason String? /// Set when HR signed because no lead could
+  hrApprovedAt               DateTime?
+  hrApprovedById             String?
+  lockedAt                   DateTime?
+  lockSource                 ClosingLockSource?
+  reopenedAt                 DateTime? /// The automatic cut-off skips the period until HR starts the review again
+  closedAt                   DateTime?
+  closedById                 String?
+  exportRuns                 ExportRun[]
+  createdAt                  DateTime           @default(now())
+  updatedAt                  DateTime           @updatedAt
 
   @@unique([organizationUnitId, periodStart])
   @@map("closing_periods")
@@ -543,6 +553,7 @@ model DomainEventOutbox {
   dispatchItems WebhookDispatchJobItem[]
 
   @@index([status, nextAttemptAt, createdAt])
+  @@index([createdAt, id])
   @@map("domain_event_outbox")
 }
 
@@ -584,6 +595,7 @@ model WebhookDelivery {
   createdAt     DateTime              @default(now())
 
   @@unique([outboxEventId, endpointId, attempt])
+  @@index([createdAt, id])
   @@map("webhook_deliveries")
 }
 
@@ -690,6 +702,7 @@ model AuditEntry {
   after      Json? /// State after change
   reason     String? /// Human-readable justification
   ipAddress  String?
+  automatic  Boolean  @default(false) /// Written by a job; actorId then names the responsible person
 
   // NOTE: No updatedAt: audit entries are immutable.
   // The PostgreSQL immutability migration rejects UPDATE and DELETE operations.
@@ -697,6 +710,7 @@ model AuditEntry {
   @@index([entityType, entityId])
   @@index([actorId, timestamp])
   @@index([timestamp, id])
+  @@index([action, timestamp])
   @@map("audit_entries")
 }
 
@@ -711,6 +725,9 @@ model EmploymentAssignment {
   legacy                Boolean             @default(false)
   employmentStartDate   DateTime?
   employmentEndDate     DateTime?
+  openingBalanceHours   Decimal?            @db.Decimal(10, 2) /// Saved hours brought along at go-live
+  openingLeaveYear      Int? /// Year the opening leave days belong to
+  openingLeaveDays      Decimal?            @db.Decimal(10, 2) /// Leave left over from earlier years at go-live
   terms                 EmploymentTerm[]
   bookings              Booking[]
   absences              Absence[]
@@ -752,6 +769,7 @@ model EmploymentTerm {
   employmentGroup    EmploymentGroup      @relation(fields: [employmentGroupId], references: [id])
   holidayCalendarId  String
   holidayCalendar    HolidayCalendar      @relation(fields: [holidayCalendarId], references: [id])
+  recordsTime        Boolean              @default(true) /// False for people exempt from time recording
   policyReferences   Json
   createdAt          DateTime             @default(now())
 
@@ -781,6 +799,7 @@ model HolidayCalendar {
   version         Int
   name            String
   holidayDates    String[]
+  region          String? /// Years without stored dates are computed for this region, e.g. "DE-NW"
   legacyReference Boolean          @default(false)
   terms           EmploymentTerm[]
   createdAt       DateTime         @default(now())
@@ -806,6 +825,17 @@ model CapabilityGrant {
 
   @@index([granteeId, capability, revokedAt])
   @@map("capability_grants")
+}
+
+/// Self-service rights every employee has for their own data only.
+model DefaultCapability {
+  capability  String   @id
+  enabledById String
+  enabledBy   Person   @relation(fields: [enabledById], references: [id], onDelete: Restrict)
+  reason      String
+  createdAt   DateTime @default(now())
+
+  @@map("default_capabilities")
 }
 
 // An active key enforces one explicitly requested finite dispatch batch.
@@ -943,6 +973,7 @@ model PersonnelChangeOutbox {
   createdAt            DateTime             @default(now())
 
   @@index([sourceSystemId, createdAt, id])
+  @@index([sourceSystemId, status, createdAt, id])
   @@map("personnel_change_outbox")
 }
 
@@ -1031,6 +1062,9 @@ model PersonnelDocument {
   title              String
   expiresAt          DateTime?
   retainUntil        DateTime?
+  withdrawnAt        DateTime?
+  withdrawnById      String?
+  withdrawnReason    String?
   createdById        String
   createdAt          DateTime                   @default(now())
   updatedAt          DateTime                   @updatedAt
@@ -1039,6 +1073,7 @@ model PersonnelDocument {
 
   @@index([personId, createdAt, id])
   @@index([assignmentId, createdAt, id])
+  @@index([expiresAt])
   @@map("personnel_documents")
 }
 
@@ -1186,6 +1221,8 @@ model LifecycleAutomationRule {
   offsetDays         Int
   conditions         Json
   enabled            Boolean           @default(true)
+  lastFailureCode    String?
+  lastFailedAt       DateTime?
   authorizedById     String
   createdAt          DateTime          @default(now())
 

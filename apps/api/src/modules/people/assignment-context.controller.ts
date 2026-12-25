@@ -3,6 +3,7 @@ import { parseRequest } from '../../platform/http/validation/zod-validation.pipe
 import { Controller, Get, Inject, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { CursorQuerySchema } from '@cueq/contracts';
+import { berlinToday } from '../../application/authorization/current-staff.js';
 import { PrismaService } from '../../persistence/prisma.service.js';
 import { cursorPage, cursorWhere } from '../../persistence/queries/cursor-page.js';
 import { Authenticated } from '../../platform/auth/decorators/authenticated.decorator.js';
@@ -24,8 +25,7 @@ export class AssignmentContextController {
   async list(@CurrentUser() user: AuthenticatedIdentity, @Query() query: unknown) {
     const actor = await this.people.personForUser(user);
     const parsed = parseRequest(CursorQuerySchema, query);
-    const now = new Date();
-    const today = new Date(now.toISOString().slice(0, 10));
+    const today = berlinToday(new Date());
     const rows = await this.prisma.employmentAssignment.findMany({
       where: { personId: actor.id, AND: [cursorWhere('createdAt', parsed.cursor)] },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
@@ -49,7 +49,7 @@ export class AssignmentContextController {
         label: row.label,
         legacy: row.legacy,
         active:
-          (!row.employmentStartDate || row.employmentStartDate <= now) &&
+          (!row.employmentStartDate || row.employmentStartDate <= today) &&
           (!row.employmentEndDate || row.employmentEndDate >= today),
       }),
     );

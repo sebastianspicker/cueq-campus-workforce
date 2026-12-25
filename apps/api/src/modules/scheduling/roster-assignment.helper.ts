@@ -1,17 +1,28 @@
 /** Manages lock-aware roster shift assignment and removal. */
 import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { AssignShiftSchema } from '@cueq/contracts';
+import { AssignShiftSchema, RosterChangeQuerySchema } from '@cueq/contracts';
+import {
+  INBOX_NOTIFICATIONS_PORT,
+  type InboxNotificationsPort,
+} from '../../application/ports/inbox-notifications.port.js';
+import { TimeThresholdPolicyHelper } from '../policy/public.js';
+import { notifyRosterPeople } from './roster-notifications.js';
 import { PrismaService } from '../../persistence/prisma.service.js';
 import type { AuthenticatedIdentity } from '../../platform/auth/auth.types.js';
 import { AssignmentHelper, PersonHelper } from '../people/public.js';
 import { AuditHelper } from '../audit/public.js';
 import { ClosingLockHelper } from '../../platform/transactions/closing-lock.helper.js';
 import { assertPersonAvailableForShift } from './roster-availability.helper.js';
-import { assertRosterClosingGuardIsCurrent, RosterShiftHelper } from './roster-shift.helper.js';
+import {
+  assertRosterClosingGuardIsCurrent,
+  assertRosterIsEditable,
+  RosterShiftHelper,
+} from './roster-shift.helper.js';
 import {
   lockPersonWrites,
   lockRosterWrites,
 } from '../../platform/transactions/transaction-lock.helper.js';
+import { parseRequest } from '../../platform/http/validation/zod-validation.pipe.js';
 
 /**
  * Manages shift assignments under roster and person advisory locks.
@@ -26,6 +37,8 @@ export class RosterAssignmentHelper {
     @Inject(AuditHelper) private readonly auditHelper: AuditHelper,
     @Inject(ClosingLockHelper) private readonly closingLockHelper: ClosingLockHelper,
     @Inject(RosterShiftHelper) private readonly shiftHelper: RosterShiftHelper,
+    @Inject(TimeThresholdPolicyHelper) private readonly thresholds: TimeThresholdPolicyHelper,
+    @Inject(INBOX_NOTIFICATIONS_PORT) private readonly notifications: InboxNotificationsPort,
   ) {}
 
   async assignRosterShift(
@@ -35,7 +48,7 @@ export class RosterAssignmentHelper {
     payload: unknown,
   ) {
     const actor = await this.personHelper.personForUser(user);
-    const parsed = AssignShiftSchema.parse(payload);
+    const parsed = parseRequest(AssignShiftSchema, payload);
 
     const shift = await this.prisma.shift.findFirst({
       where: { id: shiftId, rosterId },
@@ -55,7 +68,7 @@ export class RosterAssignmentHelper {
       actor.organizationUnitId,
       shift.roster.organizationUnitId,
     );
-    this.shiftHelper.assertRosterIsDraft(shift.roster.status);
+    assertRosterIsEditable(shift.roster.status, parsed.reason, shift.startTime);
     const closingAttempt = {
       actorId: actor.id,
       organizationUnitId: shift.roster.organizationUnitId,
@@ -71,6 +84,8 @@ export class RosterAssignmentHelper {
       shift.startTime,
       shift.endTime,
       parsed.assignmentId,
+      undefined,
+      { termsAtStart: true },
     );
     if (resolved.organizationUnitId !== shift.roster.organizationUnitId) {
       throw new BadRequestException(
@@ -111,7 +126,7 @@ export class RosterAssignmentHelper {
           actor.organizationUnitId,
           currentShift.roster.organizationUnitId,
         );
-        this.shiftHelper.assertRosterIsDraft(currentShift.roster.status);
+        assertRosterIsEditable(currentShift.roster.status, parsed.reason, currentShift.startTime);
 
         const assignedPerson = await tx.person.findUnique({
           where: { id: parsed.personId },
@@ -145,7 +160,12 @@ export class RosterAssignmentHelper {
           tx,
         );
 
-        await assertPersonAvailableForShift(tx, parsed.personId, currentShift);
+        await assertPersonAvailableForShift(
+          tx,
+          { personId: parsed.personId, assignmentId: currentEmployment.assignment.id },
+          currentShift,
+          await this.thresholds.getThresholdsAt(currentShift.startTime, tx),
+        );
 
         const exists = await tx.shiftAssignment.findFirst({
           where: { shiftId: currentShift.id, personId: parsed.personId },
@@ -174,9 +194,13 @@ export class RosterAssignmentHelper {
               personId: created.personId,
               assignmentId: created.assignmentId,
             },
+            reason: parsed.reason,
           },
           tx,
         );
+        if (currentShift.roster.status === 'PUBLISHED') {
+          await notifyRosterPeople(this.notifications, tx, rosterId, [created.personId]);
+        }
 
         return { assignment: created, person: assignedPerson };
       })
@@ -202,8 +226,10 @@ export class RosterAssignmentHelper {
     shiftId: string,
     assignmentId: string,
     employmentAssignmentId?: string,
+    query?: unknown,
   ) {
     const actor = await this.personHelper.personForUser(user);
+    const { reason } = parseRequest(RosterChangeQuerySchema, query ?? {});
     const assignment = await this.prisma.shiftAssignment.findFirst({
       where: {
         id: assignmentId,
@@ -235,6 +261,8 @@ export class RosterAssignmentHelper {
       assignment.shift.startTime,
       assignment.shift.endTime,
       assignment.assignmentId,
+      undefined,
+      { termsAtStart: true },
     );
 
     this.shiftHelper.assertCanWriteRoster(
@@ -242,7 +270,7 @@ export class RosterAssignmentHelper {
       actor.organizationUnitId,
       assignment.shift.roster.organizationUnitId,
     );
-    this.shiftHelper.assertRosterIsDraft(assignment.shift.roster.status);
+    assertRosterIsEditable(assignment.shift.roster.status, reason, assignment.shift.startTime);
     const closingAttempt = {
       actorId: actor.id,
       organizationUnitId: assignment.shift.roster.organizationUnitId,
@@ -293,7 +321,7 @@ export class RosterAssignmentHelper {
           actor.organizationUnitId,
           current.shift.roster.organizationUnitId,
         );
-        this.shiftHelper.assertRosterIsDraft(current.shift.roster.status);
+        assertRosterIsEditable(current.shift.roster.status, reason, current.shift.startTime);
         await lockPersonWrites(
           tx,
           current.shift.assignments.map((assignment) => assignment.personId),
@@ -317,9 +345,13 @@ export class RosterAssignmentHelper {
             entityType: 'ShiftAssignment',
             entityId: current.id,
             before: { shiftId: current.shiftId, personId: current.personId },
+            reason,
           },
           tx,
         );
+        if (current.shift.roster.status === 'PUBLISHED') {
+          await notifyRosterPeople(this.notifications, tx, rosterId, [current.personId]);
+        }
       })
       .catch((error: unknown) =>
         this.closingLockHelper.rethrowWithDurableClosingAudit(error, closingAttempt),

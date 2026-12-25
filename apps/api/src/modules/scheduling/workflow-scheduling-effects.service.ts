@@ -9,6 +9,13 @@ import type {
 } from '../../application/ports/workflow-side-effects.port.js';
 import { AuditHelper } from '../audit/public.js';
 import { AssignmentHelper } from '../people/public.js';
+import {
+  INBOX_NOTIFICATIONS_PORT,
+  type InboxNotificationsPort,
+} from '../../application/ports/inbox-notifications.port.js';
+import { TimeThresholdPolicyHelper } from '../policy/public.js';
+import { notifyRosterPeople } from './roster-notifications.js';
+import { assertShiftSwappable, assertSwapConsentGiven } from './shift-swap-rules.js';
 import { assertPersonAvailableForShift } from './roster-availability.helper.js';
 
 @Injectable()
@@ -16,6 +23,8 @@ export class WorkflowSchedulingEffectsService implements SchedulingWorkflowEffec
   constructor(
     @Inject(AuditHelper) private readonly auditHelper: AuditHelper,
     @Inject(AssignmentHelper) private readonly assignmentHelper: AssignmentHelper,
+    @Inject(TimeThresholdPolicyHelper) private readonly thresholds: TimeThresholdPolicyHelper,
+    @Inject(INBOX_NOTIFICATIONS_PORT) private readonly notifications: InboxNotificationsPort,
   ) {}
 
   async validateWorkflowPreApproval({ decision, tx }: WorkflowPreApprovalInput) {
@@ -38,12 +47,15 @@ export class WorkflowSchedulingEffectsService implements SchedulingWorkflowEffec
     if (!fromAssignment || fromAssignment.assignmentId !== decision.assignmentId) {
       throw new BadRequestException('fromPersonId appointment no longer exists on shift.');
     }
+    await assertShiftSwappable(tx, shift, request.fromPersonId);
+    assertSwapConsentGiven(decision.requestPayload, shift);
     const targetEmployment = await this.assignmentHelper.resolveInterval(
       request.toPersonId,
       shift.startTime,
       shift.endTime,
       request.toAssignmentId,
       tx,
+      { termsAtStart: true },
     );
     if (targetEmployment.organizationUnitId !== shift.roster.organizationUnitId) {
       throw new BadRequestException(
@@ -81,12 +93,15 @@ export class WorkflowSchedulingEffectsService implements SchedulingWorkflowEffec
     if (!fromAssignment || fromAssignment.assignmentId !== decision.assignmentId) {
       throw new BadRequestException('fromPersonId appointment no longer exists on shift.');
     }
+    await assertShiftSwappable(tx, shift, request.fromPersonId);
+    assertSwapConsentGiven(decision.requestPayload, shift);
     const targetEmployment = await this.assignmentHelper.resolveInterval(
       request.toPersonId,
       shift.startTime,
       shift.endTime,
       request.toAssignmentId,
       tx,
+      { termsAtStart: true },
     );
     if (targetEmployment.organizationUnitId !== shift.roster.organizationUnitId) {
       throw new BadRequestException(
@@ -108,7 +123,12 @@ export class WorkflowSchedulingEffectsService implements SchedulingWorkflowEffec
       select: { id: true },
     });
     if (overlap) throw new BadRequestException('toPersonId has an overlapping assigned shift.');
-    await assertPersonAvailableForShift(tx, request.toPersonId, shift);
+    await assertPersonAvailableForShift(
+      tx,
+      { personId: request.toPersonId, assignmentId: targetEmployment.assignment.id },
+      shift,
+      await this.thresholds.getThresholdsAt(shift.startTime, tx),
+    );
 
     await tx.shiftAssignment.delete({ where: { id: fromAssignment.id } });
     await tx.shiftAssignment.create({
@@ -135,5 +155,9 @@ export class WorkflowSchedulingEffectsService implements SchedulingWorkflowEffec
       },
       tx,
     );
+    await notifyRosterPeople(this.notifications, tx, shift.rosterId, [
+      request.fromPersonId,
+      request.toPersonId,
+    ]);
   }
 }

@@ -1,5 +1,6 @@
 /** Transactional migration of legacy webhook secrets with audit evidence and concurrent-write detection. */
 import { buildAuditEntry } from '@cueq/domain';
+import { errorReason } from '../error-reason.js';
 import {
   assertWebhookSecretEncryptionKey,
   decryptWebhookSigningSecret,
@@ -72,6 +73,13 @@ class WebhookSecretMigrationError extends Error {
     } as const;
     super(messages[reason]);
   }
+}
+
+/** The reason for the operator: the safe message of this migration, or only the error class. */
+export function webhookSecretMigrationFailure(error: unknown): string {
+  return error instanceof WebhookSecretMigrationError
+    ? error.message
+    : `Webhook secret migration failed (${errorReason(error)}).`;
 }
 
 type StoredSecretClassification =

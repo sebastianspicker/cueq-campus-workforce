@@ -1,9 +1,13 @@
 'use client';
 
+import { useSyncExternalStore } from 'react';
+
 export const THEME_PREFERENCE_SLOT = 'cq-theme';
 export const PAGE_SIZE_PREFERENCE_SLOT = 'cq-page-size';
 /** List page size when Settings was never saved; matches the API's default `limit`. */
 export const DEFAULT_PAGE_SIZE = '50';
+
+const CHANGED = 'cq-preference';
 
 export type ThemePreference = 'system' | 'light' | 'dark';
 
@@ -27,6 +31,23 @@ export function setStoredPreference(key: string, value: string) {
   try {
     localStorage.setItem(key, value);
   } catch {}
+  window.dispatchEvent(new Event(CHANGED));
+}
+
+/** The stored value, kept in step between all places that show or change it. */
+export function useStoredPreference(key: string, fallback: string): string {
+  return useSyncExternalStore(
+    (notify) => {
+      window.addEventListener(CHANGED, notify);
+      window.addEventListener('storage', notify);
+      return () => {
+        window.removeEventListener(CHANGED, notify);
+        window.removeEventListener('storage', notify);
+      };
+    },
+    () => getStoredPreference(key, fallback),
+    () => fallback,
+  );
 }
 
 export function applyThemePreference(theme: string) {

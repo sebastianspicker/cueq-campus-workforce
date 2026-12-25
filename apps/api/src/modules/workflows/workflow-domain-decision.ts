@@ -1,15 +1,17 @@
 import type { PrismaService } from '../../persistence/prisma.service.js';
-import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import { BadRequestException } from '@nestjs/common';
 import type { AuthenticatedIdentity } from '../../platform/auth/auth.types.js';
 import type { ClosingBlockedAttemptInput } from '../../platform/transactions/closing-lock.helper.js';
 import type { ClosingLockHelper } from '../../platform/transactions/closing-lock.helper.js';
+import { parseRequest } from '../../platform/http/validation/zod-validation.pipe.js';
 import type { AssignmentHelper, PersonHelper } from '../people/public.js';
 import type { WorkflowSideEffectsHelper } from './workflow-side-effects.helper.js';
 import type { WorkflowDecisionService } from './workflow-decision.service.js';
 import type { WorkflowRuntimeService } from './workflow-runtime.service.js';
 import { WorkflowDecisionCommandSchema } from '@cueq/contracts';
-import { availableWorkflowActions } from './workflow-action-visibility.js';
+import { assertActionAvailable } from './workflow-action-visibility.js';
 import { prepareDecisionGuards } from './workflow-decision-guards.helper.js';
+import { loadStanding } from './workflow-standing.js';
 
 type WorkflowDecisionDependencies = {
   prisma: PrismaService;
@@ -39,13 +41,9 @@ export async function decideWorkflowSubmission(
     closingLockHelper,
   } = dependencies;
   const actor = await personHelper.personForUser(user);
-  const actorAssignment = await assignmentHelper.resolveInterval(
-    actor.id,
-    new Date(),
-    undefined,
-    actorAssignmentId,
-  );
-  const parsed = WorkflowDecisionCommandSchema.parse({
+  // Rejects an actor without an effective appointment, or an ambiguous selection.
+  await assignmentHelper.resolveInterval(actor.id, new Date(), undefined, actorAssignmentId);
+  const parsed = parseRequest(WorkflowDecisionCommandSchema, {
     ...(payload as Record<string, unknown>),
     workflowId,
   });
@@ -71,20 +69,20 @@ export async function decideWorkflowSubmission(
       const decisionActor = {
         id: actor.id,
         role: user.role,
-        organizationUnitId: actorAssignment.organizationUnitId,
+        // Not the selected appointment's: a second appointment brings no rights in its unit.
+        organizationUnitId: actor.organizationUnitId,
       };
       // Authorize before closing-period guards so non-approvers get 403, not a 409 plus audit row.
-      if (
-        scopedWorkflow &&
-        !availableWorkflowActions(scopedWorkflow, decisionActor).includes(requestedAction)
-      ) {
-        throw new ForbiddenException('Action is not allowed for this actor and workflow state.');
+      if (scopedWorkflow) {
+        const standing = await loadStanding(tx, scopedWorkflow, decisionActor);
+        assertActionAvailable(scopedWorkflow, decisionActor, requestedAction, standing);
       }
       blockedAttempt = await prepareDecisionGuards({
         tx,
         workflowId,
         requestedAction,
         actorId: actor.id,
+        actorRole: user.role,
         assignmentHelper,
         closingLockHelper,
         recordBlockedAttempt: (attempt) => {

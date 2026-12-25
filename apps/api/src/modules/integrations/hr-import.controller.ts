@@ -20,6 +20,8 @@ import {
 import { Public } from '../../platform/auth/decorators/public.decorator.js';
 import { ParseCuidPipe } from '../../platform/http/validation/parse-cuid.pipe.js';
 import { HrImportService } from './hr-import.service.js';
+import { ApiContract } from '../../platform/http/api-contract.decorator.js';
+import { HrImportPayloadSchema } from './hr-import-runner.js';
 
 function isFailedHrImportRun(result: unknown): result is { status: 'FAILED' } {
   return (
@@ -37,13 +39,20 @@ function isFailedHrImportRun(result: unknown): result is { status: 'FAILED' } {
 export class HrImportController {
   constructor(@Inject(HrImportService) private readonly hrImportService: HrImportService) {}
 
+  @ApiContract({ body: HrImportPayloadSchema })
   @Post()
   @Public()
   @ApiOperation({ summary: 'Run HR master data import (file/API, integration token required)' })
-  @ApiCreatedResponse({ description: 'HR import accepted and completed successfully' })
-  @ApiBadRequestResponse({ description: 'CSV or pre-acceptance validation failed; no run created' })
+  @ApiCreatedResponse({
+    description:
+      'Run recorded as SUCCEEDED, or PARTIAL when some rows were refused; see summary.issues',
+  })
+  @ApiBadRequestResponse({
+    description: 'Unreadable or empty CSV, or no valid row; no run created',
+  })
   @ApiConflictResponse({
-    description: 'Another import holds the advisory lock; retry with the same payload',
+    description:
+      'Retry with the same payload. HR_IMPORT_IN_PROGRESS: another import holds the lock and no run is recorded. Any other code: a concurrent write stopped this run, which is recorded as FAILED',
     schema: {
       example: {
         statusCode: 409,

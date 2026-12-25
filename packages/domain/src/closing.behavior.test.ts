@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyCutoffLock, computeExportChecksum, generateClosingChecklist } from './index.js';
+import { applyCutoffLock, generateClosingChecklist } from './index.js';
 
 const greenChecklistInput = {
   missingBookings: 0,
@@ -16,7 +16,7 @@ describe('monthly closing rules through the public domain API', () => {
     const checklist = generateClosingChecklist(greenChecklistInput);
 
     expect(checklist.hasErrors).toBe(false);
-    expect(checklist.items).toHaveLength(8);
+    expect(checklist.items).toHaveLength(15);
     expect(checklist.items).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ code: 'MISSING_BOOKINGS', severity: 'INFO', status: 'RESOLVED' }),
@@ -25,6 +25,27 @@ describe('monthly closing rules through the public domain API', () => {
           details: '0 unresolved policy violations',
         }),
       ]),
+    );
+  });
+
+  it('shows weeks above the weekly limit as a warning that does not block', () => {
+    const checklist = generateClosingChecklist({ ...greenChecklistInput, workingTimeWarnings: 2 });
+
+    expect(checklist.hasErrors).toBe(false);
+    expect(checklist.items).toContainEqual(
+      expect.objectContaining({
+        code: 'WORKING_TIME_WARNINGS',
+        severity: 'WARNING',
+        status: 'OPEN',
+      }),
+    );
+  });
+
+  it('warns about overtime nobody has decided, without blocking', () => {
+    const checklist = generateClosingChecklist({ ...greenChecklistInput, openOvertimeRequests: 1 });
+    expect(checklist.hasErrors).toBe(false);
+    expect(checklist.items).toContainEqual(
+      expect.objectContaining({ code: 'OPEN_OVERTIME', severity: 'WARNING', status: 'OPEN' }),
     );
   });
 
@@ -62,6 +83,14 @@ describe('monthly closing rules through the public domain API', () => {
     );
   });
 
+  it('points out work on days of approved leave without blocking the month', () => {
+    const checklist = generateClosingChecklist({ ...greenChecklistInput, leaveDaysWorked: 2 });
+    expect(checklist.hasErrors).toBe(false);
+    expect(checklist.items).toContainEqual(
+      expect.objectContaining({ code: 'WORK_DURING_LEAVE', count: 2, severity: 'WARNING' }),
+    );
+  });
+
   it('attaches findings only to items that have a non-empty list', () => {
     const finding = { reason: 'NO_ACCOUNT', message: 'No time account.', personId: 'person-1' };
     const checklist = generateClosingChecklist(
@@ -76,34 +105,6 @@ describe('monthly closing rules through the public domain API', () => {
     expect(generateClosingChecklist(greenChecklistInput).items.some((i) => 'findings' in i)).toBe(
       false,
     );
-  });
-
-  it('hashes semantically equal object payloads identically while retaining array order', () => {
-    const checklist = generateClosingChecklist(greenChecklistInput);
-    const base = {
-      periodId: '2026-03',
-      periodStart: '2026-03-01',
-      periodEnd: '2026-03-31',
-      checklist,
-    };
-
-    const ordered = computeExportChecksum({
-      ...base,
-      data: { person: { id: 'p-1', name: 'Ada' }, rows: [1, 2] },
-    });
-    const reorderedKeys = computeExportChecksum({
-      ...base,
-      data: { rows: [1, 2], person: { name: 'Ada', id: 'p-1' } },
-    });
-    const reorderedRows = computeExportChecksum({
-      ...base,
-      data: { person: { id: 'p-1', name: 'Ada' }, rows: [2, 1] },
-    });
-
-    expect(ordered.periodId).toBe('2026-03');
-    expect(ordered.checksum).toMatch(/^[a-f0-9]{64}$/u);
-    expect(reorderedKeys.checksum).toBe(ordered.checksum);
-    expect(reorderedRows.checksum).not.toBe(ordered.checksum);
   });
 
   it.each([

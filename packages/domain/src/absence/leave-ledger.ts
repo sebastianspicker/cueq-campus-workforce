@@ -4,7 +4,6 @@ export type {
   LeaveAdjustmentEntry,
   LeaveLedgerInput,
   LeaveLedgerResult,
-  LeaveQuotaInput,
   LeaveQuotaResult,
   LeaveUsageEntry,
 } from './leave-ledger.types.js';

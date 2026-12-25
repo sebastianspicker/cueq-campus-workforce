@@ -2,6 +2,15 @@
 import { z } from 'zod';
 import { PolicyRuleMetaSchema } from '../types.js';
 
+/** `MM-DD` of a day that exists in every year, so that each year has its deadline. */
+const MonthDaySchema = z
+  .string()
+  .regex(/^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/, 'Use MM-DD, for example 03-31.')
+  .refine(
+    (value) => new Date(`2001-${value}T00:00:00Z`).toJSON()?.slice(5, 10) === value,
+    'This day does not exist in every year.',
+  );
+
 /**
  * Leave/absence rules (TV-L §26).
  * - Default 30 days for 5-day week (TV-L)
@@ -18,7 +27,7 @@ export const LeaveRuleSchema = PolicyRuleMetaSchema.extend({
   carryOver: z.object({
     enabled: z.boolean(),
     maxDays: z.number().nonnegative(),
-    forfeitureDeadline: z.string(), // e.g. "03-31" = March 31st
+    forfeitureDeadline: MonthDaySchema, // e.g. "03-31" = March 31st
   }),
 });
 export type LeaveRule = z.infer<typeof LeaveRuleSchema>;
@@ -44,3 +53,14 @@ export const DEFAULT_LEAVE_RULE: LeaveRule = {
     forfeitureDeadline: '03-31',
   },
 };
+
+/**
+ * University-wide way to combine terms that differ within a year, used when no employment group
+ * sets `termChanges`: calendar days per term, working days per week, rule of 1 January.
+ */
+export const DEFAULT_LEAVE_TERM_CHANGE_POLICY = {
+  proration: 'CALENDAR_DAYS',
+  partTimeBasis: 'WORKING_DAYS',
+  rounding: 'TWO_DECIMALS_AT_TOTAL',
+  carryOverPolicyAt: 'YEAR_START',
+} as const;

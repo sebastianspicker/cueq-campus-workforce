@@ -21,8 +21,11 @@ type TxOverrides = {
 
 function setup(overrides: TxOverrides = {}) {
   const tx = {
-    $queryRaw: vi.fn().mockResolvedValue([{ acquired: true, id: ids.person }]),
+    // Lock and scope queries: everyone asked for is free and in scope.
+    $queryRaw: vi.fn().mockResolvedValue([{ acquired: true, id: ids.person }, {}]),
     hrSourceSystem: {
+      findMany: vi.fn().mockResolvedValue([]),
+      create: vi.fn().mockResolvedValue({ id: ids.source, code: 'b' }),
       findUnique: vi.fn().mockResolvedValue({
         id: ids.source,
         ownershipProfile: overrides.ownership ?? { preferredName: 'SOURCE' },
@@ -30,15 +33,38 @@ function setup(overrides: TxOverrides = {}) {
     },
     externalHrRecord: {
       findUnique: vi.fn().mockResolvedValue(overrides.existingRecord ?? null),
+      findMany: vi
+        .fn()
+        .mockResolvedValue(
+          overrides.existingRecord
+            ? [{ externalRecordId: 'employee-42', ...overrides.existingRecord }]
+            : [],
+        ),
       upsert: vi.fn().mockResolvedValue({}),
     },
     personnelField: {
-      findUnique: vi.fn().mockResolvedValue(overrides.field ?? null),
+      findMany: vi
+        .fn()
+        .mockResolvedValue(
+          overrides.field
+            ? [{ personId: ids.person, key: 'preferredName', ...overrides.field }]
+            : [],
+        ),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       upsert: vi.fn().mockResolvedValue({}),
     },
-    person: { update: vi.fn().mockResolvedValue({}) },
+    person: {
+      update: vi.fn().mockResolvedValue({}),
+      findMany: vi.fn().mockResolvedValue([]),
+    },
     profileChangeRequest: {
-      findFirst: vi.fn().mockResolvedValue(overrides.pending ?? null),
+      findMany: vi
+        .fn()
+        .mockResolvedValue(
+          overrides.pending
+            ? [{ personId: ids.person, fieldKey: 'preferredName', ...overrides.pending }]
+            : [],
+        ),
       update: vi.fn().mockResolvedValue({}),
     },
     personnelChangeOutbox: { update: vi.fn().mockResolvedValue({}) },
@@ -49,7 +75,10 @@ function setup(overrides: TxOverrides = {}) {
   const capabilities = {
     assert: vi.fn().mockResolvedValue(undefined),
   } as unknown as CapabilityHelper;
-  const audit = { appendAudit: vi.fn().mockResolvedValue(undefined) } as unknown as AuditHelper;
+  const audit = {
+    appendAudit: vi.fn().mockResolvedValue(undefined),
+    appendAuditMany: vi.fn().mockResolvedValue(undefined),
+  } as unknown as AuditHelper;
   return {
     tx,
     capabilities,
@@ -87,7 +116,15 @@ describe('personnel source reconciliation', () => {
     );
 
     expect(result).toEqual({
-      items: [{ personId: ids.person, status: 'APPLIED', appliedFields: 1, ignoredFields: 0 }],
+      items: [
+        {
+          personId: ids.person,
+          personName: '',
+          status: 'APPLIED',
+          appliedFields: 1,
+          ignoredFields: 0,
+        },
+      ],
     });
     expect(context.tx.personnelField.upsert).toHaveBeenCalledWith({
       where: { personId_key: { personId: ids.person, key: 'preferredName' } },
@@ -164,7 +201,7 @@ describe('personnel source reconciliation', () => {
     );
 
     expect(result.items[0]).toMatchObject({ status: 'UNCHANGED', appliedFields: 0 });
-    expect(context.tx.personnelField.findUnique).not.toHaveBeenCalled();
+    expect(context.tx.personnelField.upsert).not.toHaveBeenCalled();
     expect(context.tx.externalHrRecord.upsert).not.toHaveBeenCalled();
   });
 
@@ -216,6 +253,174 @@ describe('personnel source reconciliation', () => {
         payload({ preferredName: 'Ada' }, 'rev-3', 'rev-1'),
       ),
     ).rejects.toThrow('Source revision conflict');
-    expect(context.tx.personnelField.findUnique).not.toHaveBeenCalled();
+    expect(context.tx.personnelField.findMany).not.toHaveBeenCalled();
+  });
+
+  it('keeps an approved change pending while the source still sends the stored value', async () => {
+    const context = setup({
+      existingRecord: { personId: ids.person, revision: 'rev-1', payloadHash: 'old-hash' },
+      field: { ownerSystemId: ids.source, value: 'Old' },
+      pending: { id: 'request-1', requestedValue: 'Ada', status: 'PENDING_SYNC' },
+    });
+
+    await context.service.reconcile(
+      ids.actor,
+      ids.source,
+      payload({ preferredName: 'Old' }, 'rev-2', 'rev-1'),
+    );
+
+    expect(context.tx.profileChangeRequest.update).not.toHaveBeenCalled();
+    expect(context.tx.personnelChangeOutbox.update).not.toHaveBeenCalled();
+    // A raised revision would turn requests that still wait for approval into conflicts.
+    expect(context.tx.personnelField.upsert).not.toHaveBeenCalled();
+    expect(context.tx.personnelField.updateMany).toHaveBeenCalledWith({
+      where: { personId: ids.person, key: { in: ['preferredName'] } },
+      data: { sourceRevision: 'rev-2' },
+    });
+  });
+
+  it('compares a name without a field row with the name of the person', async () => {
+    const context = setup({
+      ownership: { lastName: 'SOURCE' },
+      pending: {
+        id: 'request-1',
+        fieldKey: 'lastName',
+        requestedValue: 'King',
+        status: 'PENDING_SYNC',
+      },
+    });
+    context.tx.person.findMany.mockResolvedValue([{ id: ids.person, lastName: 'Byron' }]);
+
+    await context.service.reconcile(ids.actor, ids.source, payload({ lastName: 'Byron' }));
+
+    expect(context.tx.profileChangeRequest.update).not.toHaveBeenCalled();
+  });
+
+  it('neither locks nor reads fields person by person for records it already has', async () => {
+    const fields = { preferredName: 'Ada' };
+    const context = setup({
+      existingRecord: {
+        personId: ids.person,
+        revision: 'rev-1',
+        payloadHash: reconciliationHash(fields),
+      },
+    });
+
+    await context.service.reconcile(ids.actor, ids.source, payload(fields, 'rev-1', null));
+
+    const locks = context.tx.$queryRaw.mock.calls.filter((call) =>
+      String(call[0]).includes('pg_try_advisory_xact_lock(hashtextextended(key'),
+    );
+    expect(locks).toEqual([]);
+    expect(context.tx.personnelField.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('refuses the batch when one person is outside the scope', async () => {
+    const context = setup();
+    context.tx.$queryRaw.mockResolvedValue([{ acquired: true, id: ids.person }]);
+    const record = (personId: string, externalRecordId: string) => ({
+      personId,
+      externalRecordId,
+      expectedSourceRevision: null,
+      revision: 'rev-1',
+      fields: { preferredName: 'Ada' },
+    });
+
+    await expect(
+      context.service.reconcile(ids.actor, ids.source, {
+        records: [record(ids.person, 'a'), record(ids.otherPerson, 'b')],
+      }),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(context.tx.personnelField.upsert).not.toHaveBeenCalled();
+  });
+
+  it('refuses a second source that claims the same field', async () => {
+    const context = setup();
+    context.tx.hrSourceSystem.findMany.mockResolvedValue([
+      { code: 'campus', ownershipProfile: { phone: 'SOURCE', address: 'CUEQ' } },
+    ]);
+
+    await expect(
+      context.service.createSource(ids.actor, {
+        code: 'b',
+        name: 'B',
+        ownershipProfile: { phone: 'SOURCE' },
+      }),
+    ).rejects.toMatchObject({ response: { code: 'HR_FIELD_ALREADY_OWNED' } });
+    expect(context.tx.hrSourceSystem.create).not.toHaveBeenCalled();
+
+    await context.service.createSource(ids.actor, {
+      code: 'b',
+      name: 'B',
+      ownershipProfile: { address: 'SOURCE' },
+    });
+    expect(context.tx.hrSourceSystem.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('names every conflicting record and its stored revision, and writes nothing', async () => {
+    const context = setup();
+    context.tx.externalHrRecord.findMany.mockResolvedValue([
+      { externalRecordId: 'a', personId: ids.person, revision: 'rev-7', payloadHash: 'h' },
+      { externalRecordId: 'b', personId: ids.otherPerson, revision: 'rev-9', payloadHash: 'h' },
+    ]);
+    const record = (personId: string, externalRecordId: string) => ({
+      personId,
+      externalRecordId,
+      expectedSourceRevision: 'rev-1',
+      revision: 'rev-2',
+      fields: { preferredName: 'Ada' },
+    });
+
+    await expect(
+      context.service.reconcile(ids.actor, ids.source, {
+        records: [record(ids.person, 'a'), record(ids.otherPerson, 'b')],
+      }),
+    ).rejects.toMatchObject({
+      response: {
+        code: 'HR_RECONCILIATION_CONFLICT',
+        recordConflicts: [
+          { code: 'STALE_SOURCE_REVISION', externalRecordId: 'a', currentRevision: 'rev-7' },
+          { code: 'STALE_SOURCE_REVISION', externalRecordId: 'b', currentRevision: 'rev-9' },
+        ],
+      },
+    });
+    expect(context.tx.personnelField.upsert).not.toHaveBeenCalled();
+    expect(context.tx.externalHrRecord.upsert).not.toHaveBeenCalled();
+  });
+
+  it('names each person whose fields an import changed, without any value', async () => {
+    const context = setup();
+    context.tx.personnelField.findMany.mockResolvedValue(
+      [ids.person, ids.otherPerson].map((personId) => ({
+        personId,
+        key: 'preferredName',
+        ownerSystemId: ids.source,
+        value: personId === ids.person ? 'Old' : 'Ada',
+      })),
+    );
+    const record = (personId: string, externalRecordId: string) => ({
+      personId,
+      externalRecordId,
+      expectedSourceRevision: null,
+      revision: 'rev-2',
+      fields: { preferredName: 'Ada' },
+    });
+
+    await context.service.reconcile(ids.actor, ids.source, {
+      records: [record(ids.person, 'a'), record(ids.otherPerson, 'b')],
+    });
+
+    expect(context.audit.appendAuditMany).toHaveBeenCalledWith(
+      [
+        {
+          actorId: ids.actor,
+          action: 'PERSONNEL_FIELDS_IMPORTED',
+          entityType: 'PersonnelRecord',
+          entityId: ids.person,
+          after: { sourceSystemId: ids.source, sourceRevision: 'rev-2', fields: ['preferredName'] },
+        },
+      ],
+      context.tx,
+    );
   });
 });

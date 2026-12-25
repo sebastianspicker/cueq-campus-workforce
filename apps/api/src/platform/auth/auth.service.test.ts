@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { AuthService } from './auth.service.js';
-import type { OidcIdentityProviderAdapter } from './oidc-identity-provider.adapter.js';
-import type { SamlIdentityProviderAdapter } from './saml-identity-provider.adapter.js';
+import { OidcIdentityProviderAdapter } from './oidc-identity-provider.adapter.js';
+import { SamlIdentityProviderAdapter } from './saml-identity-provider.adapter.js';
 
-const oidc = { kind: 'oidc' } as unknown as OidcIdentityProviderAdapter;
-const saml = { kind: 'saml' } as unknown as SamlIdentityProviderAdapter;
+const ready = { assertConfigured: () => undefined };
+const oidc = ready as unknown as OidcIdentityProviderAdapter;
+const saml = ready as unknown as SamlIdentityProviderAdapter;
 const savedEnv = { ...process.env };
 
 function configure(values: Record<string, string | undefined>) {
@@ -48,4 +49,33 @@ describe('AuthService provider selection', () => {
     configure({ NODE_ENV: 'production', AUTH_PROVIDER: 'oidc' });
     expect(() => new AuthService(oidc, saml)).not.toThrow();
   });
+
+  it('refuses to start when a setting of the selected provider is missing', () => {
+    configure({
+      NODE_ENV: 'production',
+      AUTH_PROVIDER: 'saml',
+      SAML_ISSUER: 'https://bridge.example.test',
+      SAML_AUDIENCE: '',
+      SAML_JWT_SECRET: 'synthetic-secret-of-exactly-32-b',
+    });
+    expect(() => new AuthService(oidc, new SamlIdentityProviderAdapter())).toThrow(
+      'Incomplete SAML configuration: set SAML_AUDIENCE.',
+    );
+    configure({ NODE_ENV: 'production', AUTH_PROVIDER: 'oidc', OIDC_CLIENT_ID: 'cueq' });
+    expect(() => new AuthService(new OidcIdentityProviderAdapter(), saml)).toThrow(
+      'Incomplete OIDC configuration: set OIDC_ISSUER_URL.',
+    );
+  });
+
+  it.each(['constructor', '__proto__', 'toString', 'ldap'])(
+    'refuses the unknown provider name %s without repeating it',
+    (name) => {
+      configure({ NODE_ENV: 'production', AUTH_PROVIDER: name });
+      expect(() => new AuthService(oidc, saml)).toThrow(
+        'Unsupported AUTH_PROVIDER value. Expected one of: mock, oidc, saml.',
+      );
+      configure({ NODE_ENV: 'production', AUTH_MODE: name });
+      expect(() => new AuthService(oidc, saml)).toThrow(/Unsupported AUTH_MODE value/);
+    },
+  );
 });

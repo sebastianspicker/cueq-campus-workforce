@@ -1,0 +1,938 @@
+/* Shared building blocks. States: done = board, your turn = chalk, waiting = outline. */
+.cq-page-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1rem 2rem;
+  margin-bottom: 2rem;
+}
+
+.cq-page-header p {
+  margin-top: 0.375rem;
+  color: var(--cq-text-muted);
+  font-size: 1.1875rem;
+}
+
+.cq-page-content {
+  display: grid;
+  gap: 2.75rem;
+}
+
+.cq-page-content > *,
+.cq-section-card {
+  min-width: 0;
+}
+
+.cq-section-card > h2,
+.cq-ledger-section-head {
+  padding-bottom: 0.625rem;
+  border-bottom: 1px solid var(--cq-border);
+  margin-bottom: 1.25rem;
+}
+
+.cq-ledger-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+}
+
+/* Text, choices and lists of a section keep the same distance from each other. */
+.cq-section-card > * + *,
+.cq-page-content > section > * + * {
+  margin-top: 1.25rem;
+}
+
+.cq-section-card > h2 + *,
+.cq-section-card > .cq-ledger-section-head + * {
+  margin-top: 0;
+}
+
+.cq-page-content > section > h2 + p,
+.cq-section-card > p + p {
+  margin-top: 0.375rem;
+}
+
+.cq-section-card > ul:empty {
+  display: none;
+}
+
+.cq-text-muted,
+.cq-list-item-meta {
+  color: var(--cq-text-muted);
+}
+
+.cq-sr-only {
+  position: absolute;
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Layout helpers */
+.cq-grid-2,
+.cq-grid-3,
+.cq-kv-grid {
+  display: grid;
+  gap: 1.25rem 1.5rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--cq-column, 18rem)), 1fr));
+}
+
+.cq-grid-3 {
+  --cq-column: 14rem;
+}
+
+.cq-grid-3 > :only-child {
+  max-width: 22rem;
+}
+
+.cq-kv-grid {
+  --cq-column: 12rem;
+}
+
+.cq-full-span {
+  grid-column: 1 / -1;
+}
+
+.cq-inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.625rem;
+}
+
+p + .cq-inline-actions,
+.cq-grid-2 + .cq-inline-actions,
+.cq-form-field + .cq-inline-actions,
+.cq-block-row + .cq-inline-actions {
+  margin-top: 0.875rem;
+}
+
+.cq-data-table .cq-inline-actions {
+  min-width: 12rem;
+}
+
+/* The choice that decides what the page shows, with the action that adds to it */
+.cq-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 1rem 1.5rem;
+}
+
+/* What has been opened: heading, route and sections, each with room to breathe */
+.cq-detail {
+  display: grid;
+  gap: 1.75rem;
+}
+
+.cq-detail > * {
+  min-width: 0;
+}
+
+.cq-detail h3 {
+  margin-bottom: 0.375rem;
+  font-size: 1.25rem;
+}
+
+.cq-space-top-xs {
+  margin-top: 0.5rem;
+}
+
+.cq-space-top-sm {
+  margin-top: 1.25rem;
+}
+
+.cq-space-top-lg {
+  margin-top: 2rem;
+}
+
+/* Buttons */
+.cq-btn-secondary {
+  border-color: var(--cq-text);
+  background: transparent;
+  color: var(--cq-text);
+}
+
+.cq-btn-secondary:hover:not(:disabled) {
+  border-color: var(--cq-text);
+  background: var(--cq-text);
+  color: var(--cq-bg);
+}
+
+.cq-btn-ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--cq-text);
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+
+.cq-btn-ghost:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--cq-surface-subtle);
+}
+
+.cq-btn-link {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+  vertical-align: top;
+}
+
+.cq-btn-link:hover:not(:disabled) {
+  background: none;
+  color: inherit;
+  text-decoration-thickness: 2px;
+}
+
+.cq-btn-danger {
+  border-color: var(--cq-error);
+  background: transparent;
+  color: var(--cq-error);
+}
+
+.cq-btn-danger:hover:not(:disabled) {
+  border-color: var(--cq-error);
+  background: var(--cq-error);
+  color: var(--cq-bg);
+}
+
+.cq-btn-sm {
+  min-height: 2.25rem;
+  padding: 0.25rem 0.75rem;
+}
+
+a.cq-btn-primary,
+a.cq-btn-secondary {
+  display: inline-flex;
+  min-height: 2.75rem;
+  align-items: center;
+  justify-content: center;
+  padding: 0.55rem 1.125rem;
+  border: 1.5px solid var(--cq-text);
+  border-radius: var(--cq-radius);
+  font-weight: 650;
+  text-decoration: none;
+}
+
+a.cq-btn-primary {
+  border-color: var(--cq-accent);
+  background: var(--cq-accent);
+  color: var(--cq-on-accent);
+}
+
+/* Forms */
+.cq-form-field {
+  display: grid;
+  max-width: 46rem;
+  align-content: start;
+  gap: 0.375rem;
+}
+
+.cq-form-label,
+.cq-form-field > span:first-child,
+.cq-native-form label > span:first-child {
+  font-weight: 650;
+}
+
+.cq-form-hint {
+  color: var(--cq-text-muted);
+}
+
+.cq-form-error,
+.cq-form-required,
+.cq-error,
+.cq-severity-error,
+.cq-overdue {
+  color: var(--cq-error);
+  font-weight: 650;
+}
+
+.cq-form-field-error input,
+.cq-form-field-error select,
+.cq-form-field-error textarea {
+  border-color: var(--cq-error);
+  border-width: 2px;
+}
+
+.cq-checkbox-field {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+}
+
+.cq-native-form fieldset {
+  display: grid;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  margin: 0;
+  gap: 1.25rem;
+}
+
+.cq-native-form fieldset > button {
+  justify-self: start;
+}
+
+.cq-native-panel {
+  overflow-wrap: anywhere;
+}
+
+.cq-mono {
+  overflow-wrap: anywhere;
+}
+
+/* States */
+.cq-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.0625rem 0.5625rem;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1.5px var(--cq-border-strong);
+  font-weight: 620;
+  white-space: nowrap;
+}
+
+.cq-badge-done {
+  background: var(--cq-accent);
+  box-shadow: none;
+  color: var(--cq-on-accent);
+}
+
+.cq-badge-due {
+  background: var(--cq-chalk);
+  box-shadow: none;
+  color: var(--cq-on-chalk);
+}
+
+.cq-badge-error {
+  box-shadow: inset 0 0 0 1.5px var(--cq-error);
+  color: var(--cq-error);
+}
+
+.cq-status-stack {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.cq-status-stack > :empty {
+  position: absolute;
+}
+
+.cq-status-stack:not(:has(p)) {
+  position: absolute;
+}
+
+:is(form, button, dl, .cq-inline-actions) + .cq-status-stack:has(p) {
+  margin-top: 1rem;
+}
+
+.cq-status-ok,
+.cq-status-error {
+  max-width: none;
+  padding: 0.75rem 1rem;
+  border: 0;
+  border-left: 6px solid var(--cq-accent);
+  background: var(--cq-surface-subtle);
+}
+
+.cq-status-error {
+  border-color: var(--cq-error);
+  color: var(--cq-error);
+  font-weight: 620;
+}
+
+.cq-loading {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding-block: 0.75rem;
+  color: var(--cq-text-muted);
+}
+
+.cq-loading-spinner {
+  width: 1.125rem;
+  height: 1.125rem;
+  border: 3px solid var(--cq-border);
+  border-radius: 50%;
+  border-top-color: var(--cq-accent);
+  animation: cq-spin 0.8s linear infinite;
+}
+
+@keyframes cq-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+/* Lists and tables */
+.cq-list-stack,
+.cq-plain-list {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.cq-list-item {
+  padding-block: 1rem;
+  border-bottom: 1px solid var(--cq-border);
+}
+
+.cq-list-item > button,
+.cq-list-item > .cq-btn-link + .cq-kv-grid,
+.cq-list-item > .cq-kv-grid + .cq-btn-link {
+  margin-top: 0.75rem;
+}
+
+/* The opened record stands out from the headings of its parts. */
+.cq-detail-title {
+  font-size: 1.375rem;
+}
+
+.cq-list-stack > li:not(.cq-list-item) {
+  padding-block: 0.375rem;
+}
+
+.cq-list-item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem 1rem;
+}
+
+/* Positioned, so that visually hidden headers are clipped with the table. */
+.cq-table-scroll {
+  position: relative;
+  overflow-x: auto;
+}
+
+.cq-data-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.cq-data-table caption {
+  text-align: left;
+}
+
+.cq-data-table th,
+.cq-data-table td {
+  padding: 0.75rem 1rem 0.75rem 0;
+  border-bottom: 1px solid var(--cq-border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.cq-nowrap {
+  white-space: nowrap;
+}
+
+.cq-data-table small {
+  display: block;
+  color: var(--cq-text-muted);
+  font-size: 0.9375rem;
+}
+
+.cq-data-table tbody th {
+  font-weight: 620;
+}
+
+.cq-data-table thead th {
+  border-bottom: 2px solid var(--cq-text);
+  font-weight: 650;
+}
+
+.cq-data-table td.cq-num,
+.cq-data-table th.cq-num {
+  text-align: right;
+}
+
+.cq-kv-grid {
+  margin: 0;
+}
+
+.cq-kv-grid > div {
+  padding-top: 0.625rem;
+  border-top: 1px solid var(--cq-border);
+}
+
+.cq-kv-grid dt {
+  color: var(--cq-text-muted);
+}
+
+.cq-kv-grid dd {
+  margin: 0;
+  font-weight: 620;
+  overflow-wrap: anywhere;
+}
+
+/* Station line: where a request stands and who has it */
+.cq-route {
+  display: grid;
+  padding: 0;
+  margin: 0;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  list-style: none;
+}
+
+.cq-route li {
+  position: relative;
+  padding: 1.875rem 1rem 0.5rem 0;
+}
+
+.cq-route li::before {
+  position: absolute;
+  top: 0.5rem;
+  right: 0;
+  left: 0;
+  height: 4px;
+  background: var(--cq-border);
+  content: '';
+}
+
+.cq-route li:last-child::before {
+  right: auto;
+  width: 1rem;
+}
+
+.cq-route li::after {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1.25rem;
+  height: 1.25rem;
+  border: 4px solid var(--cq-border-strong);
+  background: var(--cq-surface);
+  content: '';
+}
+
+.cq-route li[data-state='done']::before,
+.cq-route li[data-state='done']::after {
+  border-color: var(--cq-accent);
+  background: var(--cq-accent);
+}
+
+.cq-route li[data-state='current']::after {
+  border-color: var(--cq-text);
+  background: var(--cq-chalk);
+}
+
+.cq-route li[data-state='stopped']::after {
+  border-color: var(--cq-error);
+  background: var(--cq-error);
+}
+
+.cq-route strong {
+  display: block;
+  font-weight: 680;
+}
+
+.cq-route span {
+  color: var(--cq-text-muted);
+}
+
+@media (width <= 45rem) {
+  .cq-page-header {
+    margin-bottom: 1.5rem;
+  }
+
+  .cq-data-table th,
+  .cq-data-table td {
+    padding-right: 0.5rem;
+  }
+
+  .cq-route {
+    grid-template-columns: 1fr;
+  }
+
+  .cq-route li {
+    padding: 0 0 1.5rem 2.25rem;
+  }
+
+  .cq-route li::before,
+  .cq-route li:last-child::before {
+    top: 0;
+    right: auto;
+    bottom: 0;
+    left: 0.5rem;
+    width: 4px;
+    height: auto;
+  }
+
+  .cq-route li:last-child::before {
+    display: none;
+  }
+}
+
+.cq-dialog {
+  width: min(36rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  padding: 1.5rem;
+  border: 0;
+  border-top: 6px solid var(--cq-accent);
+  border-radius: var(--cq-radius);
+  background: var(--cq-surface);
+  color: var(--cq-text);
+}
+
+.cq-dialog::backdrop {
+  background: rgb(15 33 27 / 55%);
+}
+
+.cq-dialog form {
+  display: grid;
+  gap: 1rem;
+}
+
+.cq-month-field {
+  display: grid;
+  max-width: 20rem;
+  grid-template-columns: minmax(9rem, 1fr) 6.5rem;
+  gap: 0.5rem;
+}
+
+.cq-picker-value {
+  display: flex;
+  min-height: 2.75rem;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 1rem;
+  font-weight: 620;
+}
+
+.cq-picker-results {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0.5rem 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cq-lead {
+  max-width: 46rem;
+  font-size: 1.1875rem;
+}
+
+.cq-choices {
+  display: flex;
+  flex-wrap: wrap;
+  padding: 0;
+  border: 0;
+  margin: 0;
+  gap: 0.5rem 1.5rem;
+}
+
+.cq-choices > legend {
+  padding: 0;
+  margin-bottom: 0.375rem;
+}
+
+.cq-report-grid {
+  display: grid;
+  align-items: start;
+  gap: 2rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr));
+  margin-top: 1.5rem;
+}
+
+.cq-section-card > h3 {
+  margin-bottom: 0.75rem;
+}
+
+.cq-form-stack {
+  display: grid;
+  gap: 1.25rem;
+}
+
+.cq-form-stack > button {
+  justify-self: start;
+}
+
+/* Something to notice before going on; the words say what it is. */
+.cq-notice {
+  max-width: 46rem;
+  padding: 0.75rem 1rem;
+  margin-block: 0.75rem;
+  border-left: 6px solid var(--cq-chalk);
+  background: var(--cq-surface-subtle);
+}
+
+.cq-sum {
+  width: min(30rem, 100%);
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.cq-sum th {
+  padding: 0.375rem 1rem 0.375rem 0;
+  font-weight: 400;
+  text-align: left;
+}
+
+.cq-sum td {
+  padding: 0.375rem 0;
+  text-align: right;
+}
+
+.cq-sum tfoot :is(th, td) {
+  border-top: 3px solid var(--cq-text);
+  font-weight: 680;
+}
+
+/* A state with the one thing that can still be done about it, below it when space is short */
+.cq-state-cell > * + * {
+  margin-left: 1rem;
+}
+
+@media (width <= 45rem) {
+  .cq-state-cell > * {
+    display: block;
+    width: fit-content;
+  }
+
+  .cq-state-cell > * + * {
+    margin: 0.5rem 0 0;
+  }
+}
+
+/* One line of a form with several short fields */
+.cq-block-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 1rem 1.25rem;
+}
+
+fieldset.cq-block-row {
+  margin: 1rem 0 0;
+  padding: 0 0 1rem;
+  border: 0;
+  border-bottom: 1px solid var(--cq-border-soft);
+}
+
+.cq-block-row > .cq-form-field {
+  flex: 0 1 11rem;
+}
+
+.cq-block-row > .cq-checkbox-field {
+  min-height: 2.75rem;
+}
+
+/* One of several lists on the same page */
+.cq-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--cq-border);
+  margin-bottom: 1.25rem;
+  gap: 0.25rem 1.5rem;
+}
+
+.cq-tabs button {
+  padding: 0.5rem 0;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+  margin-bottom: -1px;
+  background: none;
+  color: var(--cq-text-muted);
+  font-weight: 620;
+}
+
+.cq-tabs button[aria-pressed='true'] {
+  border-bottom-color: var(--cq-text);
+  color: var(--cq-text);
+}
+
+/* A list beside what is open in it; on narrow screens one after the other */
+.cq-split-back {
+  margin-bottom: 0.75rem;
+}
+
+@media (width <= 60rem) {
+  .cq-split[data-open] > :first-child {
+    display: none;
+  }
+}
+
+@media (width > 60rem) {
+  .cq-split[data-open] {
+    display: grid;
+    align-items: start;
+    gap: 2.5rem;
+    grid-template-columns: minmax(17rem, 24rem) minmax(0, 1fr);
+  }
+
+  .cq-split-back {
+    display: none;
+  }
+}
+
+.cq-request-list {
+  max-width: 46rem;
+  padding: 0;
+  border-top: 1px solid var(--cq-border);
+  margin: 0 0 1rem;
+  list-style: none;
+}
+
+.cq-request-list li {
+  border-bottom: 1px solid var(--cq-border);
+}
+
+.cq-request-list button {
+  display: grid;
+  width: 100%;
+  justify-content: start;
+  justify-items: start;
+  padding: 0.75rem 0.75rem 0.75rem 1rem;
+  border: 0;
+  border-left: 4px solid transparent;
+  border-radius: 0;
+  background: none;
+  color: var(--cq-text);
+  font-weight: 400;
+  gap: 0.125rem;
+  text-align: left;
+}
+
+.cq-request-list button:hover {
+  background: var(--cq-surface-subtle);
+}
+
+.cq-request-list button[aria-current] {
+  border-left-color: var(--cq-accent);
+  background: var(--cq-surface-subtle);
+}
+
+.cq-request-list small {
+  color: var(--cq-text-muted);
+}
+
+.cq-request-list small[data-overdue] {
+  color: var(--cq-error);
+  font-weight: 620;
+}
+
+/* Many rows, the same few steps: done = board, your turn = chalk */
+.cq-matrix {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.cq-matrix th,
+.cq-matrix td {
+  padding: 0.6rem 0.75rem;
+  border-bottom: 1px solid var(--cq-border);
+  text-align: left;
+}
+
+.cq-matrix td {
+  border-left: 3px solid var(--cq-bg);
+}
+
+.cq-matrix td[data-state='done'] {
+  background: var(--cq-board);
+  color: var(--cq-on-board);
+}
+
+.cq-matrix td[data-state='turn'] {
+  background: var(--cq-chalk);
+  color: var(--cq-on-chalk);
+  font-weight: 680;
+}
+
+.cq-matrix td[data-state='open'] {
+  color: var(--cq-text-muted);
+}
+
+.cq-matrix tr[data-selected] th {
+  box-shadow: inset 4px 0 0 var(--cq-accent);
+}
+
+@media (width <= 45rem) {
+  .cq-matrix thead {
+    position: absolute;
+    overflow: hidden;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+
+  .cq-matrix tr {
+    display: grid;
+    padding-block: 0.75rem;
+    border-bottom: 1px solid var(--cq-border);
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .cq-matrix th,
+  .cq-matrix td {
+    border-bottom: 0;
+  }
+
+  .cq-matrix tbody th {
+    grid-column: 1 / -1;
+  }
+
+  .cq-matrix td::before {
+    display: block;
+    font-size: 0.875rem;
+    font-weight: 400;
+    content: attr(data-label);
+  }
+}
+
+/* Findings of a check, the ones that hold it up first */
+.cq-checks,
+.cq-finding-list {
+  padding: 0;
+  margin: 0 0 1rem;
+  list-style: none;
+}
+
+h3 + .cq-checks {
+  margin-top: 0.625rem;
+}
+
+.cq-checks > li {
+  padding-block: 1rem;
+  border-top: 1px solid var(--cq-border);
+}
+
+.cq-checks h4 {
+  display: inline;
+  margin-right: 0.75rem;
+  font-size: 1.0625rem;
+}
+
+.cq-checks p {
+  margin: 0.375rem 0;
+}
+
+.cq-finding-list li {
+  display: flex;
+  flex-wrap: wrap;
+  padding-block: 0.375rem;
+  gap: 0.25rem 0.75rem;
+}
+
+.cq-choices {
+  display: grid;
+  padding: 0;
+  border: 0;
+  margin: 0 0 1rem;
+  gap: 0.5rem;
+}

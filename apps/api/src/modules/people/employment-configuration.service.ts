@@ -25,6 +25,12 @@ const ConfiguredLeavePolicySchema = LeaveRuleSchema.extend({
     .strict()
     .optional(),
 }).strict();
+/** Which policy this is and who recorded it when are facts the server notes itself. */
+const RequestedLeavePolicySchema = ConfiguredLeavePolicySchema.omit({
+  id: true,
+  createdAt: true,
+  createdBy: true,
+});
 
 @Injectable()
 export class EmploymentConfigurationService {
@@ -34,8 +40,8 @@ export class EmploymentConfigurationService {
     @Inject(AuditHelper) private readonly audit: AuditHelper,
   ) {}
 
-  async list(actorId: string, kind: 'groups' | 'calendars', query: unknown) {
-    await this.capabilities.assert(actorId, 'personnel.manage', {});
+  async list(actorId: string, kind: 'groups' | 'calendars' | 'workTimeModels', query: unknown) {
+    await this.capabilities.assertAnyScope(actorId, 'personnel.manage');
     const input = parseRequest(CursorQuerySchema, query);
     const args = {
       where: cursorWhere('createdAt', input.cursor),
@@ -52,6 +58,19 @@ export class EmploymentConfigurationService {
         (r) => r,
       );
     }
+    if (kind === 'workTimeModels') {
+      const rows = await this.prisma.workTimeModel.findMany({
+        ...args,
+        select: { id: true, name: true, createdAt: true },
+      });
+      return cursorPage(
+        rows,
+        input.limit,
+        'createdAt',
+        (r) => r.createdAt,
+        ({ id, name }) => ({ id, name }),
+      );
+    }
     const rows = await this.prisma.holidayCalendar.findMany(args);
     return cursorPage(
       rows,
@@ -64,7 +83,12 @@ export class EmploymentConfigurationService {
 
   async createGroup(actorId: string, payload: unknown) {
     const input = parseRequest(CreateEmploymentGroupSchema, payload);
-    const leavePolicy = parseRequest(ConfiguredLeavePolicySchema, input.leavePolicy);
+    const leavePolicy = {
+      ...parseRequest(RequestedLeavePolicySchema, input.leavePolicy),
+      id: `${input.code}-${input.version}`,
+      createdAt: new Date().toISOString(),
+      createdBy: actorId,
+    };
     return this.prisma.$transaction(async (tx) => {
       await this.capabilities.assert(actorId, 'personnel.manage', {}, tx);
       const group = await tx.employmentGroup.create({

@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { buildAuditEntry, calculateAbsenceWorkingDays } from './index.js';
+import { buildAuditEntry, countAssignmentWorkingDays } from './index.js';
 
 describe('public domain API', () => {
   it('exposes workforce calculations and immutable audit entry construction from the root barrel', () => {
     expect(
-      calculateAbsenceWorkingDays({
+      countAssignmentWorkingDays({
         startDate: '2026-08-03',
         endDate: '2026-08-07',
+        workingDays: [1, 2, 3, 4, 5],
         holidayDates: ['2026-08-05'],
       }),
     ).toBe(4);

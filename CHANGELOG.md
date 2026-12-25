@@ -24,6 +24,23 @@ Archived. The repository is no longer maintained; see ARCHIVE.md.
 
 ### Changed
 
+- The API refuses to start outside development and test when the database session
+  is not in UTC, when OIDC or SAML settings are incomplete, or when
+  `SAML_JWT_SECRET` has fewer than 32 bytes.
+- Terminals must be registered before they can send records.
+- The staff import assigns the roles HR, ADMIN and PAYROLL only if
+  `HR_IMPORT_ASSIGNABLE_ROLES` names them. It writes changes to appointments as
+  dated terms and leaves out single rows it cannot take over.
+- Nobody can grant or extend a personnel right for themselves.
+- Rest, breaks and the daily maximum are judged per work period instead of per
+  calendar date. Clocking out for at least 15 minutes counts as a break. Weeks are
+  judged one by one, with a warning for the 24-week average.
+- Working-time limits apply from the first of a month, have legal bounds, and
+  exceptions need a written basis. Closing uses the limits of its own month.
+- Home office, training and errands count as working time. Prepare the time
+  accounts of open months again if such bookings exist.
+- Surcharge categories and rates follow TV-L §8; `WEEKEND` is now `SATURDAY` and
+  `SUNDAY`, and `DEC_24_31` is new.
 - Migration `20261101120000_closing_period_global_unique` fails when two global
   closing periods share a `periodStart`; see the pre-check in
   `docs/OPERATIONS.md`.

@@ -2,7 +2,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { realpath } from 'node:fs/promises';
 import { createPgTools, parseDatabaseUrl, withDatabase, withSchema } from './pg-client.mjs';
-import { captureStableDump, snapshot } from './snapshot.mjs';
+import { snapshot } from './snapshot.mjs';
 import { createVerificationReport, shouldAppendSourceAudit } from './verify.mjs';
 
 /** Executes the restore lifecycle with source and restored resources cleaned in their original order. */
@@ -12,6 +12,7 @@ export async function runBackupRestoreVerification({
   emitJsonOnly,
   PrismaClientClass,
   execFileSync: executeFile,
+  execFile: executeFileAsync,
   mkdtemp: makeTempDirectory,
   rm: removePath,
   randomUUID: createUuid,
@@ -25,6 +26,7 @@ export async function runBackupRestoreVerification({
   const connection = parseDatabaseUrl(sourceUrl);
   const { dumpSource, restoreDump, runPsql } = createPgTools({
     execFileSync: executeFile,
+    execFile: executeFileAsync,
     postgresClientImage,
   });
   const tempDir = await makeTempDirectory(join(tmpdir(), 'cueq-backup-restore-'));
@@ -35,14 +37,9 @@ export async function runBackupRestoreVerification({
   const source = new PrismaClientClass({ datasources: { db: { url: sourceUrl } } });
 
   try {
-    const sourceSnapshot = await captureStableDump({
-      source,
-      snapshotSource,
-      dumpSource,
-      connection,
-      tempDir,
-      dumpPath,
+    const sourceSnapshot = await snapshotSource(source, undefined, {
       documentCopyRoot,
+      whileSnapshotOpen: (snapshotId) => dumpSource(connection, tempDir, dumpPath, snapshotId),
     });
     runPsql(connection, 'postgres', `DROP DATABASE IF EXISTS "${restoreDatabase}"`, tempDir);
     runPsql(connection, 'postgres', `CREATE DATABASE "${restoreDatabase}"`, tempDir);

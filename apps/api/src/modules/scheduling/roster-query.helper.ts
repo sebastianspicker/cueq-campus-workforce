@@ -7,10 +7,12 @@ import {
   buildRosterPlanVsActual,
   type RosterWithPlanShifts,
 } from '../../application/roster/plan-vs-actual-coverage.js';
+import { absenceDuring, availabilityWindow } from './roster-availability.helper.js';
 import { appointmentCoversOrganizationUnit } from '../../application/roster/appointment-eligibility.js';
+import { parseRequest } from '../../platform/http/validation/zod-validation.pipe.js';
 import { TIME_TRACKED_ROLES } from '../people/public.js';
 
-const RosterMemberAssignmentsQuerySchema = CursorQuerySchema.extend({
+export const RosterMemberAssignmentsQuerySchema = CursorQuerySchema.extend({
   from: DateTimeSchema,
   to: DateTimeSchema,
 }).refine((query) => Date.parse(query.from) < Date.parse(query.to), {
@@ -56,7 +58,8 @@ function isEligibleAssignment(
   if (candidate.terms.length > 100) {
     throw new BadRequestException('Appointment interval spans more than 100 term versions.');
   }
-  return appointmentCoversOrganizationUnit(candidate, organizationUnitId, from, to);
+  // Like the assignment itself: the unit at the start of the shift, the appointment to its end.
+  return appointmentCoversOrganizationUnit(candidate, organizationUnitId, from, undefined, to);
 }
 
 /**
@@ -70,28 +73,79 @@ export class RosterQueryHelper {
     return buildRosterPlanVsActual(this.prisma, roster);
   }
 
-  async toRosterDetail(roster: {
-    id: string;
-    organizationUnitId: string;
+  /** Assignments whose person is now away. Why stays with the absence. */
+  private async absentAssignments(roster: {
     periodStart: Date;
     periodEnd: Date;
-    status: string;
-    publishedAt: Date | null;
     shifts: Array<{
-      id: string;
-      rosterId: string;
       startTime: Date;
       endTime: Date;
-      shiftType: string;
-      minStaffing: number;
-      assignments: Array<{
-        id: string;
-        personId: string;
-        assignmentId: string;
-        person: { firstName: string; lastName: string };
-      }>;
+      assignments: Array<{ id: string; personId: string; assignmentId: string }>;
     }>;
-  }) {
+  }): Promise<Set<string>> {
+    const personIds = roster.shifts.flatMap((shift) =>
+      shift.assignments.map((assignment) => assignment.personId),
+    );
+    if (personIds.length === 0) return new Set();
+    const absences = await this.prisma.absence.findMany({
+      where: {
+        personId: { in: [...new Set(personIds)] },
+        status: 'APPROVED',
+        // The last night may end after the period.
+        ...availabilityWindow(roster.periodStart, roster.periodEnd).absences,
+      },
+      select: {
+        id: true,
+        personId: true,
+        assignmentId: true,
+        type: true,
+        startDate: true,
+        endDate: true,
+      },
+    });
+    return new Set(
+      roster.shifts.flatMap((shift) =>
+        shift.assignments
+          .filter((assignment) =>
+            absenceDuring(
+              absences.filter((absence) => absence.personId === assignment.personId),
+              assignment.assignmentId,
+              shift.startTime,
+              shift.endTime,
+            ),
+          )
+          .map((assignment) => assignment.id),
+      ),
+    );
+  }
+
+  async toRosterDetail(
+    roster: {
+      id: string;
+      organizationUnitId: string;
+      organizationUnit: { name: string };
+      periodStart: Date;
+      periodEnd: Date;
+      status: string;
+      publishedAt: Date | null;
+      shifts: Array<{
+        id: string;
+        rosterId: string;
+        startTime: Date;
+        endTime: Date;
+        shiftType: string;
+        minStaffing: number;
+        assignments: Array<{
+          id: string;
+          personId: string;
+          assignmentId: string;
+          person: { firstName: string; lastName: string };
+        }>;
+      }>;
+    },
+    options: { showAbsences?: boolean } = {},
+  ) {
+    const absent = options.showAbsences ? await this.absentAssignments(roster) : undefined;
     const members = await this.prisma.person.findMany({
       where: {
         role: { in: TIME_TRACKED_ROLES },
@@ -134,6 +188,7 @@ export class RosterQueryHelper {
     return {
       id: roster.id,
       organizationUnitId: roster.organizationUnitId,
+      organizationUnitName: roster.organizationUnit.name,
       periodStart: roster.periodStart.toISOString(),
       periodEnd: roster.periodEnd.toISOString(),
       status: roster.status,
@@ -151,6 +206,7 @@ export class RosterQueryHelper {
           assignmentId: a.assignmentId,
           firstName: a.person.firstName,
           lastName: a.person.lastName,
+          absent: absent?.has(a.id),
         })),
       })),
       members,
@@ -162,11 +218,11 @@ export class RosterQueryHelper {
     personId: string,
     query: unknown,
   ) {
-    const parsed = RosterMemberAssignmentsQuerySchema.parse(query);
+    const parsed = parseRequest(RosterMemberAssignmentsQuerySchema, query);
     const from = new Date(parsed.from);
     const to = new Date(parsed.to);
-    if (from < roster.periodStart || to > roster.periodEnd) {
-      throw new BadRequestException('Appointment interval must be within the roster period.');
+    if (from < roster.periodStart || from >= roster.periodEnd) {
+      throw new BadRequestException('Appointment interval must start within the roster period.');
     }
 
     const eligible: AssignmentCandidate[] = [];

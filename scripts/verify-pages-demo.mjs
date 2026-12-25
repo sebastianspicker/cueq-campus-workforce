@@ -83,11 +83,10 @@ for (const assetUrl of requiredAssetUrls) {
 }
 
 for (const marker of [
-  { pattern: /data-demo-view(?:\s|=)/u, description: 'interactive demo view controls' },
-  { pattern: /data-demo-theme(?:\s|=)/u, description: 'theme controls' },
-  { pattern: /data-demo-command(?:\s|=)/u, description: 'command-palette controls' },
+  { pattern: /data-demo-view\b/u, description: 'interactive demo view controls' },
+  { pattern: /data-demo-theme\b/u, description: 'theme controls' },
   {
-    pattern: /(?:data-demo-boundary(?:\s|=)|\bmock[ -]data\b)/iu,
+    pattern: /(?:data-demo-boundary\b|\bmock[ -]data\b)/iu,
     description: 'mock-data boundary',
   },
 ]) {
@@ -104,8 +103,8 @@ for (const networkApi of ['fetch(', 'XMLHttpRequest', 'WebSocket', 'EventSource'
 }
 for (const marker of [
   { pattern: /data-demo-view/u, description: 'view switching' },
-  { pattern: /approv/iu, description: 'approval state' },
-  { pattern: /(?:approve|reject|decision|mutat)/iu, description: 'approval mutation' },
+  { pattern: /'genehmigt'/u, description: 'approving a request' },
+  { pattern: /'abgelehnt'/u, description: 'rejecting a request' },
 ]) {
   if (!marker.pattern.test(demoScript)) {
     throw new Error(`demo.js is missing ${marker.description}.`);
@@ -131,6 +130,7 @@ if (importedStylesheets.length === 0) {
   throw new Error('app.css must import the cueq visual-system stylesheets.');
 }
 
+const artifactNames = new Set(artifactFiles.map(({ artifactPath }) => artifactPath));
 const importedStylesheetContents = await Promise.all(
   importedStylesheets.map(async (relativePath) => {
     if (!relativePath.startsWith('./') || !relativePath.endsWith('.css')) {
@@ -144,6 +144,11 @@ const importedStylesheetContents = await Promise.all(
     return readFile(stylesheetPath, 'utf8');
   }),
 );
+for (const [, url] of importedStylesheetContents.join('\n').matchAll(/url\(['"]?([^'")]+)/gu)) {
+  if (!url.startsWith('data:') && !artifactNames.has(url.replace(/^\.\//u, ''))) {
+    throw new Error(`The stylesheets need a file that is not part of the demo: ${url}`);
+  }
+}
 if (!importedStylesheetContents.some((stylesheet) => stylesheet.includes('--cq-accent:'))) {
   throw new Error('app.css does not contain the cueq visual-system tokens.');
 }

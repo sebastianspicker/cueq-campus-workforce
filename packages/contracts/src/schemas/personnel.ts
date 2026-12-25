@@ -11,10 +11,19 @@ export const PersonnelFieldKeySchema = z.enum([
   'emergencyContact',
 ]);
 export const PersonnelFieldValueSchema = z.string().trim().min(1).max(2000);
-export const PersonnelFieldsSchema = z.partialRecord(
-  PersonnelFieldKeySchema,
-  PersonnelFieldValueSchema,
-);
+/** `null` clears a value; a name can only be replaced. */
+const ClearableFieldValueSchema = PersonnelFieldValueSchema.nullable();
+export const PersonnelFieldsSchema = z
+  .object({
+    firstName: PersonnelFieldValueSchema,
+    lastName: PersonnelFieldValueSchema,
+    preferredName: ClearableFieldValueSchema,
+    phone: ClearableFieldValueSchema,
+    address: ClearableFieldValueSchema,
+    emergencyContact: ClearableFieldValueSchema,
+  })
+  .partial()
+  .strict();
 export const ProfileChangeStatusSchema = z.enum([
   'PENDING_APPROVAL',
   'PENDING_SYNC',
@@ -30,13 +39,21 @@ export const ProfileChangesQuerySchema = CursorQuerySchema.extend({
   personId: IdSchema.optional(),
   status: ProfileChangeStatusSchema.optional(),
 });
+export const OutboundChangesQuerySchema = CursorQuerySchema.extend({
+  status: ProfileChangeStatusSchema.default('PENDING_SYNC'),
+});
 export const CreateProfileChangeSchema = z
   .object({
     fieldKey: PersonnelFieldKeySchema,
-    requestedValue: PersonnelFieldValueSchema,
+    requestedValue: ClearableFieldValueSchema,
     expectedRevision: z.number().int().nonnegative(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (change) =>
+      change.requestedValue !== null || !['firstName', 'lastName'].includes(change.fieldKey),
+    { message: 'A first or last name cannot be cleared', path: ['requestedValue'] },
+  );
 export const ReviewProfileChangeSchema = z
   .object({
     decision: z.enum(['APPROVE', 'REJECT']),
@@ -80,6 +97,8 @@ export const CreatePersonnelRelationshipSchema = z
     { message: 'Invalid relationship or effective interval' },
   );
 
+export const EndPersonnelRelationshipSchema = z.object({ effectiveTo: DateTimeSchema }).strict();
+
 export const PersonnelDirectoryItemSchema = z.object({
   id: IdSchema,
   firstName: z.string(),
@@ -88,7 +107,7 @@ export const PersonnelDirectoryItemSchema = z.object({
 });
 export const PersonnelFieldSchema = z.object({
   key: PersonnelFieldKeySchema,
-  value: z.string(),
+  value: z.string().nullable(),
   ownerSystemId: IdSchema.nullable(),
   revision: z.number().int().positive(),
   sourceRevision: z.string().nullable(),
@@ -104,7 +123,7 @@ export const ProfileChangeSchema = z.object({
   id: IdSchema,
   personId: IdSchema,
   fieldKey: PersonnelFieldKeySchema,
-  requestedValue: z.string(),
+  requestedValue: z.string().nullable(),
   expectedRevision: z.number().int().nonnegative(),
   ownerSystemId: IdSchema.nullable(),
   status: ProfileChangeStatusSchema,
@@ -119,6 +138,15 @@ export const HrSourceSchema = CreateHrSourceSchema.extend({
   id: IdSchema,
   createdAt: DateTimeSchema,
 });
+export const HrSourceRecordSchema = z.object({
+  id: IdSchema,
+  externalRecordId: z.string(),
+  personId: IdSchema,
+  personName: z.string(),
+  revision: z.string(),
+  createdAt: DateTimeSchema,
+});
+export const HrSourceRecordPageSchema = CursorPageSchema(HrSourceRecordSchema);
 export const PersonnelRelationshipSchema = z.object({
   id: IdSchema,
   subjectPersonId: IdSchema,
@@ -138,8 +166,9 @@ export const PersonnelOutboundChangeSchema = z.object({
   createdAt: DateTimeSchema,
   request: z.object({
     personId: IdSchema,
+    personName: z.string(),
     fieldKey: PersonnelFieldKeySchema,
-    requestedValue: z.string(),
+    requestedValue: z.string().nullable(),
     expectedRevision: z.number().int(),
   }),
 });
@@ -147,6 +176,7 @@ export const PersonnelReconciliationResultSchema = z.object({
   items: z.array(
     z.object({
       personId: IdSchema,
+      personName: z.string(),
       status: z.enum(['APPLIED', 'UNCHANGED']),
       appliedFields: z.number().int(),
       ignoredFields: z.number().int(),
@@ -156,15 +186,22 @@ export const PersonnelReconciliationResultSchema = z.object({
 
 export const PersonnelDirectoryPageSchema = CursorPageSchema(PersonnelDirectoryItemSchema);
 
+/** @public Named in the API's OpenAPI description. */
 export const ProfileChangePageSchema = CursorPageSchema(ProfileChangeSchema);
+export const NamedProfileChangePageSchema = CursorPageSchema(
+  ProfileChangeSchema.extend({ personName: z.string() }),
+);
 
 export const HrSourcePageSchema = CursorPageSchema(HrSourceSchema);
 
+/** @public Named in the API's OpenAPI description. */
 export const PersonnelRelationshipPageSchema = CursorPageSchema(PersonnelRelationshipSchema);
+export const NamedPersonnelRelationshipPageSchema = CursorPageSchema(
+  PersonnelRelationshipSchema.extend({ relatedPersonName: z.string() }),
+);
 
 export const PersonnelOutboundChangePageSchema = CursorPageSchema(PersonnelOutboundChangeSchema);
 export type PersonnelDirectoryItem = z.infer<typeof PersonnelDirectoryItemSchema>;
-export type PersonnelField = z.infer<typeof PersonnelFieldSchema>;
 export type PersonnelProfile = z.infer<typeof PersonnelProfileSchema>;
 export type ProfileChange = z.infer<typeof ProfileChangeSchema>;
 export type HrSource = z.infer<typeof HrSourceSchema>;
@@ -183,4 +220,3 @@ export const PersonnelOrganizationSchema = z.object({
   createdAt: DateTimeSchema,
 });
 export const PersonnelOrganizationPageSchema = CursorPageSchema(PersonnelOrganizationSchema);
-export type PersonnelOrganization = z.infer<typeof PersonnelOrganizationSchema>;

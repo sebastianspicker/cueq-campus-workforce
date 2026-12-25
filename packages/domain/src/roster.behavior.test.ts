@@ -1,22 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import {
-  comparePlanVsActual,
-  detectShiftOverlaps,
-  evaluateMinStaffing,
-  evaluatePlanVsActualCoverage,
-  evaluateShiftCompliance,
-} from './index.js';
+import { comparePlanVsActual, evaluatePlanVsActualCoverage } from './index.js';
 
 describe('roster planning calculations through the public domain API', () => {
   it.each([
-    { slots: [], expected: { totalSlots: 0, mismatchedSlots: 0, complianceRate: 1 } },
+    {
+      slots: [],
+      expected: { totalSlots: 0, mismatchedSlots: 0, overstaffedSlots: 0, complianceRate: 1 },
+    },
     {
       slots: [
         { slotId: 'morning', plannedHeadcount: 2, actualHeadcount: 2 },
         { slotId: 'late', plannedHeadcount: 1, actualHeadcount: 0 },
         { slotId: 'night', plannedHeadcount: 1, actualHeadcount: 2 },
       ],
-      expected: { totalSlots: 3, mismatchedSlots: 2, complianceRate: 0.33 },
+      expected: { totalSlots: 3, mismatchedSlots: 1, overstaffedSlots: 1, complianceRate: 0.67 },
     },
   ])('compares planned and actual slot headcount', ({ slots, expected }) => {
     expect(comparePlanVsActual(slots)).toEqual(expected);
@@ -201,77 +198,61 @@ describe('roster planning calculations through the public domain API', () => {
   });
 });
 
-describe('roster compliance and status invariants', () => {
-  it.each([
-    {
-      name: 'accepts a valid shift with a sufficient recorded break and rest',
-      input: {
-        shift: { type: 'DAY', start: '2026-03-02T08:00:00.000Z', end: '2026-03-02T16:00:00.000Z' },
-        recordedBreakMinutes: 30,
-        previousShiftEnd: '2026-03-01T18:00:00.000Z',
-      },
-      expected: { workedHours: 7.5, requiredBreakMinutes: 30, violationCodes: [] },
-    },
-    {
-      name: 'reports independent break and rest deficits',
-      input: {
-        shift: { type: 'DAY', start: '2026-03-02T08:00:00.000Z', end: '2026-03-02T18:00:00.000Z' },
-        recordedBreakMinutes: 15,
-        previousShiftEnd: '2026-03-02T00:00:00.000Z',
-      },
-      expected: {
-        workedHours: 9.75,
-        requiredBreakMinutes: 45,
-        violationCodes: ['BREAK_DEFICIT', 'REST_HOURS_DEFICIT'],
-      },
-    },
-    {
-      name: 'rejects non-positive intervals',
-      input: {
-        shift: { type: 'DAY', start: '2026-03-02T08:00:00.000Z', end: '2026-03-02T08:00:00.000Z' },
-        recordedBreakMinutes: 0,
-      },
-      expected: {
-        workedHours: 0,
-        requiredBreakMinutes: 0,
-        violationCodes: ['INVALID_SHIFT_INTERVAL'],
-      },
-    },
-  ])('$name', ({ input, expected }) => {
-    const result = evaluateShiftCompliance(input);
-    expect({
-      workedHours: result.workedHours,
-      requiredBreakMinutes: result.requiredBreakMinutes,
-      violationCodes: result.violations.map((violation) => violation.code),
-    }).toEqual(expected);
+describe('plan versus actual judges gaps, not extra people', () => {
+  const at = (hour: number) => `2026-03-02T${String(hour).padStart(2, '0')}:00:00.000Z`;
+  const slot = (shiftId: string, from: number, to: number, people: string[] = []) => ({
+    shiftId,
+    startTime: at(from),
+    endTime: at(to),
+    shiftType: 'DAY',
+    minStaffing: 1,
+    assignedPersonIds: people,
+  });
+  const booking = (personId: string, from: number, to: number) => ({
+    personId,
+    startTime: at(from),
+    endTime: at(to),
+    timeTypeCategory: 'WORK',
   });
 
-  it.each([
-    [
-      { requiredMinStaffing: 2, assignedCount: 2 },
-      { compliant: true, shortfall: 0 },
-    ],
-    [
-      { requiredMinStaffing: 2, assignedCount: 1 },
-      { compliant: false, shortfall: 1 },
-    ],
-  ])('calculates staffing shortfall', (input, expected) => {
-    expect(evaluateMinStaffing(input)).toEqual(expected);
+  it('reports a second person as overstaffing, not as a mismatch', () => {
+    expect(
+      evaluatePlanVsActualCoverage(
+        [slot('a', 8, 12)],
+        [booking('ada', 8, 12), booking('bea', 8, 12)],
+      ),
+    ).toMatchObject({
+      mismatchedSlots: 0,
+      overstaffedSlots: 1,
+      complianceRate: 1,
+      durationCoverageRate: 1,
+    });
   });
 
-  it('returns overlap issues only for people whose shifts overlap', () => {
-    const overlaps = detectShiftOverlaps([
-      { personCode: 'ada', start: '2026-03-02T08:00:00.000Z', end: '2026-03-02T12:00:00.000Z' },
-      { personCode: 'ada', start: '2026-03-02T11:00:00.000Z', end: '2026-03-02T14:00:00.000Z' },
-      { personCode: 'bea', start: '2026-03-02T08:00:00.000Z', end: '2026-03-02T12:00:00.000Z' },
-      { personCode: 'bea', start: '2026-03-02T12:00:00.000Z', end: '2026-03-02T14:00:00.000Z' },
-    ]);
+  it('does not let extra people on one shift cover an empty one', () => {
+    expect(
+      evaluatePlanVsActualCoverage(
+        [slot('a', 8, 12), slot('b', 13, 17)],
+        [booking('ada', 8, 12), booking('bea', 8, 12)],
+      ),
+    ).toMatchObject({ mismatchedSlots: 1, durationCoverageRate: 0.5 });
+  });
 
-    expect(overlaps).toEqual([
-      expect.objectContaining({
-        personCode: 'ada',
-        issues: [expect.objectContaining({ code: 'OVERLAP' })],
-      }),
-    ]);
+  it('counts one booking for one of two shifts at the same time, the assigned one', () => {
+    const result = evaluatePlanVsActualCoverage(
+      [slot('a', 8, 12), slot('b', 8, 12, ['ada'])],
+      [booking('ada', 8, 12)],
+    );
+    expect(result).toMatchObject({ understaffedSlots: 1, mismatchedSlots: 1 });
+    expect(result.slots.map((entry) => entry.actualHeadcount)).toEqual([0, 1]);
+  });
+
+  it('never rounds to complete while one slot is open', () => {
+    const slots = Array.from({ length: 300 }, (_, index) => ({
+      slotId: `${index}`,
+      plannedHeadcount: 1,
+      actualHeadcount: index === 0 ? 0 : 1,
+    }));
+    expect(comparePlanVsActual(slots).complianceRate).toBe(0.99);
   });
 });

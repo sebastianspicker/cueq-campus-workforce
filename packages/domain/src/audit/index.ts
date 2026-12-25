@@ -11,6 +11,14 @@ export type BuildAuditEntryInput = CoreAuditEntryDraftContract['input'] & {
   metadata?: Record<string, unknown>;
 };
 
+/**
+ * A deep copy in the form the JSON column stores, so that freezing never reaches the caller's
+ * objects. `structuredClone` would turn a decimal into its internal digits.
+ */
+function jsonCopy<T>(value: T): T {
+  return value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T);
+}
+
 /** Create an identified, timestamped, deeply frozen audit draft without mutating caller payloads. */
 export function buildAuditEntry(input: BuildAuditEntryInput): DeepReadonly<AuditEntryDraft> {
   const entry: AuditEntryDraft = {
@@ -20,11 +28,10 @@ export function buildAuditEntry(input: BuildAuditEntryInput): DeepReadonly<Audit
     action: input.action,
     entityType: input.entityType,
     entityId: input.entityId,
-    // Shallow-clone payloads so deepFreeze does not mutate the caller's objects.
-    before: input.before ? { ...(input.before as Record<string, unknown>) } : undefined,
-    after: input.after ? { ...(input.after as Record<string, unknown>) } : undefined,
+    before: jsonCopy(input.before),
+    after: jsonCopy(input.after),
     reason: input.reason ?? null,
-    metadata: input.metadata ? { ...input.metadata } : undefined,
+    metadata: jsonCopy(input.metadata),
   };
 
   return deepFreeze(entry) as DeepReadonly<AuditEntryDraft>;

@@ -1,4 +1,4 @@
-export type { AppWorkspaceProps, CueqRole, SessionState } from './types';
+export type { AppWorkspaceProps, SessionState } from './types';
 export {
   SessionContext,
   useCurrentSession,

@@ -1,7 +1,8 @@
-import { applyHrOpenApiContracts } from './platform/http/openapi/hr-contracts.js';
 /** Builds the committed public API description from Nest metadata and security scheme declarations. */
 import type { INestApplication } from '@nestjs/common';
-import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { DocumentBuilder, SwaggerModule, type OpenAPIObject } from '@nestjs/swagger';
+import { API_VERSION } from './platform/api-version.js';
+import { applyHrOpenApiContracts } from './platform/http/openapi/hr-contracts.js';
 
 /** Produces the OpenAPI document used by runtime Swagger and contract export tooling. */
 export function buildOpenApiDocument(app: INestApplication) {
@@ -10,7 +11,7 @@ export function buildOpenApiDocument(app: INestApplication) {
     .setDescription(
       'Integrated time-tracking, absence-management, and shift-planning API for a German university (NRW / TV-L)',
     )
-    .setVersion('0.0.2')
+    .setVersion(API_VERSION)
     .addTag('health', 'Health check endpoints')
     .addTag('auth', 'Authentication and identity endpoints')
     .addTag('dashboard', 'Employee dashboard endpoints')
@@ -41,5 +42,17 @@ export function buildOpenApiDocument(app: INestApplication) {
 
   const document = SwaggerModule.createDocument(app, config);
   applyHrOpenApiContracts(document);
+  addSignInErrors(document);
   return document;
+}
+
+/** The global guards can refuse every route that takes a bearer token. */
+function addSignInErrors(document: OpenAPIObject) {
+  const methods = ['get', 'post', 'put', 'patch', 'delete'] as const;
+  for (const item of Object.values(document.paths))
+    for (const operation of methods.map((method) => item[method])) {
+      if (!operation?.security?.some((requirement) => 'bearer' in requirement)) continue;
+      operation.responses['401'] ??= { description: 'Missing, invalid or expired bearer token' };
+      operation.responses['403'] ??= { description: 'The signed-in person may not do this' };
+    }
 }

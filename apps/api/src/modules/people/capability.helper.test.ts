@@ -34,6 +34,10 @@ describe('capability grants', () => {
       ]),
     );
 
+    expect(where.AND[2]).toMatchObject({
+      OR: [{ scope: 'SELF' }, { grantee: expect.any(Object) }],
+    });
+
     findFirst.mockClear();
     await helper.allows(ids.actor, 'personnel.read', { personId: ids.person });
     expect(findFirst.mock.calls[0]?.[0].where.AND[1].OR).not.toContainEqual({
@@ -61,5 +65,27 @@ describe('capability grants', () => {
       { scope: 'PERSON', targetId: ids.person },
       { scope: 'ORGANIZATION', targetId: ids.organization },
     ]);
+  });
+});
+
+describe('default self-service rights', () => {
+  function setup(enabled: boolean, current = true) {
+    const prisma = {
+      capabilityGrant: { findFirst: vi.fn().mockResolvedValue(null) },
+      defaultCapability: { findUnique: vi.fn().mockResolvedValue(enabled ? {} : null) },
+      person: { findFirst: vi.fn().mockResolvedValue(current ? { id: ids.actor } : null) },
+    };
+    return new CapabilityHelper(prisma as unknown as PrismaService);
+  }
+  const own = { personId: ids.actor };
+
+  it('covers the own data of current staff only', async () => {
+    await expect(setup(true).allows(ids.actor, 'personnel.read', own)).resolves.toBe(true);
+    await expect(
+      setup(true).allows(ids.actor, 'personnel.read', { personId: ids.person }),
+    ).resolves.toBe(false);
+    await expect(setup(true, false).allows(ids.actor, 'personnel.read', own)).resolves.toBe(false);
+    await expect(setup(false).allows(ids.actor, 'personnel.read', own)).resolves.toBe(false);
+    await expect(setup(true).allows(ids.actor, 'personnel.manage', own)).resolves.toBe(false);
   });
 });

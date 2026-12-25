@@ -9,10 +9,24 @@
     "input": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["rotationStart", "rotationEnd", "deployments", "nextShiftStart"],
+      "required": ["work", "deployments", "nextShiftStart"],
       "properties": {
-        "rotationStart": { "$ref": "./_defs/common.schema.json#/$defs/dateTime" },
-        "rotationEnd": { "$ref": "./_defs/common.schema.json#/$defs/dateTime" },
+        "work": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["start", "end"],
+            "properties": {
+              "start": {
+                "$ref": "./_defs/common.schema.json#/$defs/dateTime"
+              },
+              "end": {
+                "$ref": "./_defs/common.schema.json#/$defs/dateTime"
+              }
+            }
+          }
+        },
         "deployments": {
           "type": "array",
           "items": {
@@ -20,12 +34,21 @@
             "additionalProperties": false,
             "required": ["start", "end"],
             "properties": {
-              "start": { "$ref": "./_defs/common.schema.json#/$defs/dateTime" },
-              "end": { "$ref": "./_defs/common.schema.json#/$defs/dateTime" }
+              "start": {
+                "$ref": "./_defs/common.schema.json#/$defs/dateTime"
+              },
+              "end": {
+                "$ref": "./_defs/common.schema.json#/$defs/dateTime"
+              }
             }
           }
         },
-        "nextShiftStart": { "$ref": "./_defs/common.schema.json#/$defs/dateTime" }
+        "nextShiftStart": {
+          "$ref": "./_defs/common.schema.json#/$defs/dateTime"
+        },
+        "nextShiftEnd": {
+          "$ref": "./_defs/common.schema.json#/$defs/dateTime"
+        }
       }
     },
     "output": {
@@ -33,9 +56,15 @@
       "additionalProperties": false,
       "required": ["restHoursAfterDeployment", "minimumRestHours", "compliant", "violations"],
       "properties": {
-        "restHoursAfterDeployment": { "type": "number" },
-        "minimumRestHours": { "type": "number" },
-        "compliant": { "type": "boolean" },
+        "restHoursAfterDeployment": {
+          "type": "number"
+        },
+        "minimumRestHours": {
+          "type": "number"
+        },
+        "compliant": {
+          "type": "boolean"
+        },
         "violations": {
           "type": "array",
           "items": {

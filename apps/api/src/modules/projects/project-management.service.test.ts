@@ -82,3 +82,111 @@ describe('project appointment membership', () => {
     expect(tx.projectMembership.create).not.toHaveBeenCalled();
   });
 });
+
+describe('project corrections and archiving', () => {
+  const parentId = 'c00000000000000000000005';
+  const archivedAt = new Date('2026-03-01T00:00:00.000Z');
+
+  function projects(options: { archived?: boolean; parentArchived?: boolean; open?: boolean }) {
+    const record = {
+      id: ids.project,
+      code: 'P1',
+      name: 'Old name',
+      parentId,
+      organizationUnitId: 'c00000000000000000000006',
+      managerId: ids.person,
+      costCentre: null,
+      fundingReference: null,
+      budgetHours: 100,
+      archivedAt: options.archived ? archivedAt : null,
+      createdAt: archivedAt,
+      updatedAt: archivedAt,
+    };
+    const { service, tx, audit } = setup(null);
+    const locks: unknown[] = [];
+    const project = {
+      findUnique: vi.fn(async ({ where }: { where: { id: string } }) =>
+        where.id === parentId
+          ? { ...record, id: parentId, archivedAt: options.parentArchived ? archivedAt : null }
+          : record,
+      ),
+      findFirst: vi.fn(async () => (options.open ? { id: 'child' } : null)),
+      update: vi.fn(async ({ data }: { data: object }) => ({ ...record, ...data })),
+    };
+    Object.assign(tx, { project });
+    tx.$queryRaw.mockImplementation(async (_sql: unknown, ...values: unknown[]) => {
+      locks.push(...values);
+      return [{ acquired: true, id: ids.project }];
+    });
+    return { service, project, audit, locks };
+  }
+
+  it('changes only the sent fields and records them before and after', async () => {
+    const { service, project, audit } = projects({});
+    await expect(
+      service.update(ids.actor, ids.project, { name: 'New name', budgetHours: 250 }),
+    ).resolves.toMatchObject({ name: 'New name', budgetHours: 250, code: 'P1' });
+    expect(project.update).toHaveBeenCalledWith({
+      where: { id: ids.project },
+      data: { name: 'New name', budgetHours: 250 },
+    });
+    expect(audit.appendAudit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'PROJECT_UPDATED',
+        before: { name: 'Old name', budgetHours: 100 },
+        after: { name: 'New name', budgetHours: 250 },
+      }),
+      expect.anything(),
+    );
+  });
+
+  it('rejects empty changes and fields that decide identity or access', async () => {
+    const { service, project } = projects({});
+    for (const payload of [{}, { code: 'P2' }, { organizationUnitId: parentId }, { parentId }])
+      await expect(service.update(ids.actor, ids.project, payload)).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+    expect(project.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses to change an archived project', async () => {
+    const { service, project } = projects({ archived: true });
+    await expect(
+      service.update(ids.actor, ids.project, { name: 'New name' }),
+    ).rejects.toMatchObject({ response: { code: 'PROJECT_ARCHIVED' } });
+    expect(project.update).not.toHaveBeenCalled();
+  });
+
+  it('archives a parent only after its subprojects', async () => {
+    const blocked = projects({ open: true });
+    await expect(blocked.service.archive(ids.actor, ids.project)).rejects.toMatchObject({
+      response: { code: 'PROJECT_HAS_OPEN_SUBPROJECTS' },
+    });
+    expect(blocked.project.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { parentId: ids.project, archivedAt: null } }),
+    );
+    expect(blocked.project.update).not.toHaveBeenCalled();
+
+    const free = projects({});
+    await free.service.archive(ids.actor, ids.project);
+    expect(free.project.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('reopens an archived project, but not below an archived parent', async () => {
+    const open = projects({ archived: true });
+    await expect(open.service.unarchive(ids.actor, ids.project)).resolves.toMatchObject({
+      archivedAt: null,
+    });
+    expect(open.locks).toContain(`cueq:project-write:${parentId}`);
+    expect(open.audit.appendAudit).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'PROJECT_UNARCHIVED' }),
+      expect.anything(),
+    );
+
+    const below = projects({ archived: true, parentArchived: true });
+    await expect(below.service.unarchive(ids.actor, ids.project)).rejects.toMatchObject({
+      response: { code: 'PARENT_PROJECT_ARCHIVED' },
+    });
+    expect(below.project.update).not.toHaveBeenCalled();
+  });
+});

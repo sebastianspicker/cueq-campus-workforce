@@ -1,218 +1,142 @@
 'use client';
 
 import { useState } from 'react';
-import { useTranslations } from 'next-intl';
-import {
-  CreateLifecycleTemplateSchema,
-  LifecycleTemplateSchema,
-  type LifecycleTemplate,
-} from '@cueq/contracts';
+import { LifecycleTemplateSchema, type LifecycleTemplate } from '@cueq/contracts';
+import type { useTranslations } from 'next-intl';
 import { FormField } from '../../../components/FormField';
 import { StatusBanner } from '../../../components/StatusBanner';
 import { useNativeMutation } from '../../../shared/native-hr/use-native-resource';
+import { ActivateTemplate } from './activate-template';
+import { TaskEditor } from './task-editor';
 import {
+  draftOf,
+  isSaved,
   newTemplateTask,
-  renameTemplateTask,
   removeTemplateTask,
+  templateBody,
+  type TemplateDraft,
   type TemplateTaskDraft,
 } from './template-draft';
 
+type TranslationFn = ReturnType<typeof useTranslations>;
+
 export function TemplateEditor({
+  t,
   template,
   after,
 }: {
+  t: TranslationFn;
   template?: LifecycleTemplate;
   after: () => Promise<unknown>;
 }) {
-  const t = useTranslations('pages.nativeHr');
-  const [code, setCode] = useState(template?.code ?? '');
-  const [title, setTitle] = useState(template?.title ?? '');
-  const [version, setVersion] = useState(String(template?.version ?? 1));
-  const [kind, setKind] = useState(template?.kind ?? 'ONBOARDING');
-  const [tasks, setTasks] = useState<TemplateTaskDraft[]>(
-    () => template?.definition.tasks ?? [newTemplateTask([])],
-  );
+  const [draft, setDraft] = useState<TemplateDraft>(() => draftOf(template));
   const [invalid, setInvalid] = useState(false);
   const mutation = useNativeMutation();
-  const update = (index: number, value: Partial<TemplateTaskDraft>) =>
-    setTasks((old) =>
-      old.map((task, position) => (position === index ? { ...task, ...value } : task)),
-    );
+  const set = (values: Partial<TemplateDraft>) => setDraft((old) => ({ ...old, ...values }));
+  const setTasks = (change: (tasks: TemplateTaskDraft[]) => TemplateTaskDraft[]) =>
+    setDraft((old) => ({ ...old, tasks: change(old.tasks) }));
   return (
     <form
-      className="cq-native-form"
+      className="cq-form-stack"
       onSubmit={(event) => {
         event.preventDefault();
-        const parsed = CreateLifecycleTemplateSchema.safeParse({
-          code,
-          title,
-          version: Number(version),
-          kind,
-          definition: { tasks },
-        });
-        setInvalid(!parsed.success);
-        if (parsed.success)
+        const body = templateBody(draft);
+        setInvalid(!body);
+        if (body)
           void mutation.send(
             template ? `/v1/lifecycle/templates/${template.id}` : '/v1/lifecycle/templates',
-            { method: template ? 'PATCH' : 'POST', body: JSON.stringify(parsed.data) },
+            { method: template ? 'PATCH' : 'POST', body: JSON.stringify(body) },
             LifecycleTemplateSchema,
             after,
           );
       }}
     >
-      <p>{t('completionRule')}</p>
-      <fieldset disabled={mutation.loading}>
-        <div className="cq-grid-2">
-          <FormField label={t('fields.code')}>
-            <input value={code} required onChange={(event) => setCode(event.target.value)} />
-          </FormField>
-          <FormField label={t('fields.title')}>
-            <input value={title} required onChange={(event) => setTitle(event.target.value)} />
-          </FormField>
-          <FormField label={t('fields.version')}>
-            <input
-              type="number"
-              min={1}
-              step={1}
-              value={version}
-              required
-              onChange={(event) => setVersion(event.target.value)}
-            />
-          </FormField>
-          <FormField label={t('fields.lifecycleKind')}>
-            <select value={kind} onChange={(event) => setKind(event.target.value as typeof kind)}>
-              <option value="ONBOARDING">{t('values.ONBOARDING')}</option>
-              <option value="OFFBOARDING">{t('values.OFFBOARDING')}</option>
-            </select>
-          </FormField>
-        </div>
-        {tasks.map((task, index) => (
-          <TaskEditor
-            key={index}
-            task={task}
-            tasks={tasks}
-            update={(value) => update(index, value)}
-            rename={(key) => setTasks((old) => renameTemplateTask(old, index, key))}
-            remove={() => setTasks((old) => removeTemplateTask(old, index))}
+      <div className="cq-grid-2">
+        <FormField label={t('templateTitle')} required>
+          <input
+            required
+            maxLength={200}
+            value={draft.title}
+            onChange={(event) => set({ title: event.target.value })}
           />
-        ))}
+        </FormField>
+        <FormField label={t('kind')} required>
+          <select
+            value={draft.kind}
+            onChange={(event) => set({ kind: event.target.value as TemplateDraft['kind'] })}
+          >
+            <option value="ONBOARDING">{t('kinds.ONBOARDING')}</option>
+            <option value="OFFBOARDING">{t('kinds.OFFBOARDING')}</option>
+          </select>
+        </FormField>
+        {template ? null : (
+          <>
+            <FormField label={t('code')} hint={t('codeHint')} required>
+              <input
+                required
+                maxLength={100}
+                value={draft.code}
+                onChange={(event) => set({ code: event.target.value })}
+              />
+            </FormField>
+            <FormField label={t('version')} required>
+              <input
+                type="number"
+                min={1}
+                step={1}
+                required
+                value={draft.version}
+                onChange={(event) => set({ version: event.target.value })}
+              />
+            </FormField>
+          </>
+        )}
+      </div>
+      {draft.tasks.map((task, index) => (
+        <TaskEditor
+          key={task.key}
+          t={t}
+          number={index + 1}
+          task={task}
+          others={draft.tasks.filter((other) => other.key !== task.key)}
+          responsibleName={template?.responsibleNames?.[task.responsibleId ?? '']}
+          onChange={(values) =>
+            setTasks((tasks) =>
+              tasks.map((entry) => (entry.key === task.key ? { ...entry, ...values } : entry)),
+            )
+          }
+          onRemove={
+            draft.tasks.length > 1
+              ? () => setTasks((tasks) => removeTemplateTask(tasks, index))
+              : undefined
+          }
+        />
+      ))}
+      <div className="cq-inline-actions">
         <button
           type="button"
-          disabled={tasks.length >= 100}
-          onClick={() => setTasks((old) => [...old, newTemplateTask(old)])}
+          className="cq-btn-secondary"
+          disabled={draft.tasks.length >= 100}
+          onClick={() => setTasks((tasks) => [...tasks, newTemplateTask(tasks)])}
         >
           {t('addTask')}
         </button>
-        <button type="submit">{mutation.loading ? t('loading') : t('saveDraft')}</button>
-      </fieldset>
+        <button type="submit" disabled={mutation.loading}>
+          {t('saveDraft')}
+        </button>
+      </div>
       <StatusBanner
-        message={mutation.message}
+        message={mutation.message ? t('draftSaved') : null}
         error={invalid ? t('invalidTemplate') : mutation.error}
       />
+      {template ? (
+        <ActivateTemplate
+          t={t}
+          template={template}
+          saved={isSaved(draft, template)}
+          after={after}
+        />
+      ) : null}
     </form>
-  );
-}
-function TaskEditor({
-  task,
-  tasks,
-  update,
-  rename,
-  remove,
-}: {
-  task: TemplateTaskDraft;
-  tasks: TemplateTaskDraft[];
-  update: (value: Partial<TemplateTaskDraft>) => void;
-  rename: (key: string) => void;
-  remove: () => void;
-}) {
-  const t = useTranslations('pages.nativeHr');
-  return (
-    <fieldset className="cq-list-item">
-      <legend>{task.title || t('newTask')}</legend>
-      <div className="cq-grid-2">
-        <FormField label={t('fields.taskKey')}>
-          <input value={task.key} required onChange={(event) => rename(event.target.value)} />
-        </FormField>
-        <FormField label={t('fields.title')}>
-          <input
-            value={task.title}
-            required
-            onChange={(event) => update({ title: event.target.value })}
-          />
-        </FormField>
-        <FormField label={t('fields.description')}>
-          <textarea
-            value={task.description}
-            onChange={(event) => update({ description: event.target.value })}
-          />
-        </FormField>
-        <FormField label={t('fields.responsibleKind')}>
-          <select
-            value={task.responsibleKind}
-            onChange={(event) =>
-              update({
-                responsibleKind: event.target.value as TemplateTaskDraft['responsibleKind'],
-                responsibleId: event.target.value === 'SUBJECT' ? null : '',
-              })
-            }
-          >
-            {['SUBJECT', 'PERSON', 'GROUP'].map((value) => (
-              <option key={value} value={value}>
-                {t(`values.${value}`)}
-              </option>
-            ))}
-          </select>
-        </FormField>
-        {task.responsibleKind !== 'SUBJECT' ? (
-          <FormField label={t('fields.responsibleId')}>
-            <input
-              value={task.responsibleId ?? ''}
-              required
-              onChange={(event) => update({ responsibleId: event.target.value })}
-            />
-          </FormField>
-        ) : null}
-        <FormField label={t('fields.dueOffsetDays')}>
-          <input
-            type="number"
-            min={-365}
-            max={365}
-            step={1}
-            required
-            value={task.dueOffsetDays}
-            onChange={(event) => update({ dueOffsetDays: Number(event.target.value) })}
-          />
-        </FormField>
-        <FormField label={t('fields.dependsOn')}>
-          <select
-            multiple
-            value={task.dependsOn}
-            onChange={(event) =>
-              update({
-                dependsOn: Array.from(event.target.selectedOptions, (option) => option.value),
-              })
-            }
-          >
-            {tasks
-              .filter((other) => other !== task)
-              .map((other, index) => (
-                <option key={index} value={other.key}>
-                  {other.title || other.key}
-                </option>
-              ))}
-          </select>
-        </FormField>
-        <FormField label={t('fields.blocking')}>
-          <input
-            type="checkbox"
-            checked={task.blocking}
-            onChange={(event) => update({ blocking: event.target.checked })}
-          />
-        </FormField>
-      </div>
-      <button type="button" disabled={tasks.length <= 1} onClick={remove}>
-        {t('removeTask')}
-      </button>
-    </fieldset>
   );
 }

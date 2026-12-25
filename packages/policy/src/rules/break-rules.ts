@@ -6,7 +6,8 @@ import { PolicyRuleMetaSchema } from '../types.js';
  * Break/pause enforcement rules (ArbZG §4).
  * - >6h worked → 30min break required
  * - >9h worked → 45min break required
- * - Configurable per work-time model
+ * - Only interruptions of 15 minutes or more count
+ * - Nobody works more than 6h in a row without a break
  */
 export const BreakRuleSchema = PolicyRuleMetaSchema.extend({
   type: z.literal('BREAK_RULE'),
@@ -18,6 +19,10 @@ export const BreakRuleSchema = PolicyRuleMetaSchema.extend({
       }),
     )
     .min(1),
+  /** A shorter interruption is not a break and is not working time either. */
+  minSegmentMinutes: z.number().positive(),
+  /** Longest working time without a break. */
+  maxRunHours: z.number().positive(),
 });
 export type BreakRule = z.infer<typeof BreakRuleSchema>;
 
@@ -36,4 +41,6 @@ export const DEFAULT_BREAK_RULE: BreakRule = {
     { workedHoursMin: 6, requiredBreakMinutes: 30 },
     { workedHoursMin: 9, requiredBreakMinutes: 45 },
   ],
+  minSegmentMinutes: 15,
+  maxRunHours: 6,
 };

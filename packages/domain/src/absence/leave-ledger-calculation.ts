@@ -12,21 +12,24 @@ import type { LeaveLedgerInput, LeaveLedgerResult } from './leave-ledger.types.j
 export function calculateLeaveLedger(
   input: LeaveLedgerInput,
   rule: LeaveRule = DEFAULT_LEAVE_RULE,
+  entitlementDays = calculateEntitlementDays(input, rule),
 ): LeaveLedgerResult {
   const asOf = parseDateOrDateTime(input.asOfDate);
-  const usage = usageEntriesForLedger(input.annualLeaveUsage, input.year, asOf);
-  const entitlementDays = calculateEntitlementDays(input, rule);
+  const usage = usageEntriesForLedger(input.annualLeaveUsage, input.year);
+  const started = usage.filter((entry) => parseDateOrDateTime(entry.date) <= asOf);
   const carriedOverDays = cappedCarryOverDays(input, rule);
   const adjustmentsDays = adjustmentDaysForYear(input);
   const deadline = deadlineForYear(input.year, rule.carryOver.forfeitureDeadline);
   const { carriedOverUsedDays, carriedOverRemainingDays, forfeitedDays } = allocateCarryOverUsage({
-    usage,
+    usage: started,
     asOf,
     deadline,
     carriedOverDays,
     carryOverEnabled: rule.carryOver.enabled,
   });
-  const usedDays = sumUsageDays(usage);
+  const daysAhead = started.reduce((sum, entry) => sum + (entry.daysAhead ?? 0), 0);
+  const usedDays = roundToTwo(sumUsageDays(started) - daysAhead);
+  const plannedDays = roundToTwo(sumUsageDays(usage) - usedDays);
   const currentYearUsedDays = roundToTwo(Math.max(usedDays - carriedOverUsedDays, 0));
   const remainingDays = roundToTwo(
     entitlementDays + carriedOverDays + adjustmentsDays - forfeitedDays - usedDays,
@@ -37,8 +40,10 @@ export function calculateLeaveLedger(
     carriedOverDays,
     forfeitedDays,
     usedDays,
+    plannedDays,
     carriedOverUsedDays,
     carriedOverRemainingDays,
+    carryOverDeadline: deadline.toISOString().slice(0, 10),
     currentYearUsedDays,
     adjustmentsDays,
     remainingDays,

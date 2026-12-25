@@ -6,15 +6,16 @@ change, then use the broader repository check before merging.
 ## Everyday checks
 
 `make quick` is the normal feedback loop. It checks architecture rules, lint,
-TypeScript, and each workspace's default Vitest suite. `make build` compiles all
+TypeScript, the tooling tests in `scripts/`, and each workspace's default test
+suite. `make build` compiles all
 shared packages and creates production builds for the API and web application.
 
 For a complete local check, use `make check`. It expects the installed dependency
-graph and a migrated PostgreSQL database seeded with the synthetic baseline. It
-runs repository hygiene, architecture, lint, formatting, both TypeScript
-compilers, Knip, documentation links, schemas, migrations, database and HTTP API
-integration tests, default tests, coverage thresholds, the full API coverage
-report, and the OpenAPI drift check.
+graph and a disposable PostgreSQL database. It runs repository hygiene,
+architecture, lint, formatting, both TypeScript compilers, Knip, documentation
+links, schemas, migration deployment, default tests, coverage thresholds, the
+full API coverage report, and the OpenAPI drift check. It runs no database or
+HTTP integration tests.
 
 Useful focused commands include:
 
@@ -23,7 +24,7 @@ Useful focused commands include:
 | `make docs-check`                 | Repository-relative Markdown links                      |
 | `make hygiene-check`              | Files that must not be tracked                          |
 | `make knip`                       | Unused files, exports, dependencies, and binaries       |
-| `make schemas`                    | JSON Schema validation and examples                     |
+| `make schemas`                    | Compiling the committed JSON Schemas                    |
 | `make openapi-check`              | Comparing generated OpenAPI with the committed snapshot |
 | `./scripts/pnpm.sh test:coverage` | Workspace coverage thresholds                           |
 
@@ -36,6 +37,13 @@ operation, not a check. CI runs it and rejects an unexpected diff.
   `packages/*/src`.
 - API service, adapter, security, and controller tests are under
   `apps/api/src`.
+- `apps/api/src/route-policy.test.ts` checks who may call each
+  route. After an intended change, update `route-matrix.txt` with
+  `vitest run -u` for that file and review the diff.
+- `apps/api/src/openapi.test.ts` checks that the committed OpenAPI file describes
+  the body, query and success answer of every route, or lists it as an exception.
+- Seed guard and backup drill tests are under `packages/database`, and tooling
+  tests are in `scripts/`. Both use `node:test` and need no database.
 - The repository does not contain a browser end-to-end suite or a separate
   database or HTTP integration suite.
 
@@ -70,16 +78,22 @@ Markdown. It does not fetch external URLs or validate heading fragments.
 GitHub Actions uses Node.js 22.13.0, pnpm 11.24.0, and PostgreSQL 16. It checks
 generated artifacts, audits production dependencies, seeds the baseline, runs
 `make check`, and builds the monorepo. A second job repeats setup and the full
-check from a fresh clone. Pull requests also run Dependency Review, and CodeQL
-analyzes JavaScript and TypeScript.
+check from a fresh clone.
 
-Changes limited to the README or Pages demo use the smaller Pages path, which
+This workflow runs for Dependabot pull requests to `main` and when started
+manually. Other pull requests, pushes and tags do not start it. Dependency Review
+runs only for Dependabot pull requests. CodeQL analyzes JavaScript and
+TypeScript on pull requests and pushes to `main`, alpha tags and a weekly
+schedule.
+
+Pull requests limited to the README or Pages demo use the smaller Pages path, which
 builds and verifies the static demo. Always inspect hosted results on the commit
 you intend to merge or release.
 
 ## Tests that need another environment
 
-PostgreSQL behavior needs a real database run. Visible layout, keyboard,
+PostgreSQL behavior needs a real database run, which no suite in the repository
+performs. Visible layout, keyboard,
 responsive, and accessibility behavior needs a browser connected to the web app
 and API. OIDC, SAML, terminal, HR, payroll, webhook, and deployment behavior
 needs the relevant external system. Report these checks as unrun when the needed

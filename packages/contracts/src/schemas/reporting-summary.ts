@@ -1,18 +1,16 @@
 /** Aggregate audit and compliance summary contracts and their shared date-range queries. */
 import { z } from 'zod';
-import { DateSchema, DateTimeSchema } from './common.js';
+import { DateSchema, DateTimeSchema, validateReportDateRange } from './common.js';
 
 export const ReportActionCountSchema = z.object({
   action: z.string(),
   count: z.number().int().nonnegative(),
 });
-export type ReportActionCount = z.infer<typeof ReportActionCountSchema>;
 
 export const ReportEntityTypeCountSchema = z.object({
   entityType: z.string(),
   count: z.number().int().nonnegative(),
 });
-export type ReportEntityTypeCount = z.infer<typeof ReportEntityTypeCountSchema>;
 
 export const AuditSummaryReportSchema = z.object({
   from: DateSchema,
@@ -55,20 +53,14 @@ export const ComplianceSummaryReportSchema = z.object({
     lastBackupRestoreVerifiedAt: DateTimeSchema.nullable(),
   }),
 });
-export type ComplianceSummaryReport = z.infer<typeof ComplianceSummaryReportSchema>;
 
 const SummaryDateRangeQuerySchema = z
   .object({
     from: DateSchema,
     to: DateSchema,
   })
-  .refine((input) => input.to >= input.from, {
-    message: 'to must be on or after from',
-    path: ['to'],
-  });
+  .superRefine(validateReportDateRange);
 
 export const AuditSummaryQuerySchema = SummaryDateRangeQuerySchema;
-export type AuditSummaryQuery = z.infer<typeof AuditSummaryQuerySchema>;
 
 export const ComplianceSummaryQuerySchema = SummaryDateRangeQuerySchema;
-export type ComplianceSummaryQuery = z.infer<typeof ComplianceSummaryQuerySchema>;

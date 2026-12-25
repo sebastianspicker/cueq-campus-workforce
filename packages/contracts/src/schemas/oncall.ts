@@ -20,6 +20,10 @@ export const OnCallRotationSchema = z.object({
   endTime: DateTimeSchema,
   rotationType: z.enum(['WEEKLY', 'DAILY', 'CUSTOM']),
   note: z.string().nullable().optional(),
+  /** In lists only. */
+  firstName: z.string().optional(),
+  lastName: z.string().optional(),
+  organizationUnitName: z.string().optional(),
 });
 export type OnCallRotation = z.infer<typeof OnCallRotationSchema>;
 
@@ -58,15 +62,15 @@ const ListOnCallQuerySchema = CursorQuerySchema.extend({
   organizationUnitId: IdSchema.optional(),
   from: DateTimeSchema.optional(),
   to: DateTimeSchema.optional(),
+  /** `desc` starts with the latest, for looking back. */
+  order: z.enum(['asc', 'desc']).default('asc'),
 }).superRefine((input, ctx) =>
   validateOptionalDateTimeQueryRange(input, ctx, 'from must be on or before to'),
 );
 
 export const ListOnCallRotationsQuerySchema = ListOnCallQuerySchema;
-export type ListOnCallRotationsQuery = z.infer<typeof ListOnCallRotationsQuerySchema>;
 
 export const ListOnCallDeploymentsQuerySchema = ListOnCallQuerySchema;
-export type ListOnCallDeploymentsQuery = z.infer<typeof ListOnCallDeploymentsQuerySchema>;
 
 export const OnCallDeploymentSchema = z.object({
   id: IdSchema,
@@ -79,6 +83,10 @@ export const OnCallDeploymentSchema = z.object({
   ticketReference: z.string().max(200).nullable().optional(),
   eventReference: z.string().max(200).nullable().optional(),
   description: z.string().max(2000).nullable().optional(),
+  /** In lists only. */
+  firstName: z.string().optional(),
+  lastName: z.string().optional(),
+  organizationUnitName: z.string().optional(),
 });
 export type OnCallDeployment = z.infer<typeof OnCallDeploymentSchema>;
 
@@ -100,6 +108,29 @@ export const CreateOnCallDeploymentSchema = z
   });
 export type CreateOnCallDeployment = z.infer<typeof CreateOnCallDeploymentSchema>;
 
+const DeploymentChangeReasonSchema = z.string().trim().min(10).max(1000);
+
+/** What is left out stays as recorded; `null` removes a reference or description. */
+export const UpdateOnCallDeploymentSchema = z
+  .object({
+    startTime: DateTimeSchema.optional(),
+    endTime: DateTimeSchema.optional(),
+    remote: z.boolean().optional(),
+    ticketReference: z.string().max(200).nullable().optional(),
+    description: z.string().max(2000).nullable().optional(),
+    reason: DeploymentChangeReasonSchema,
+  })
+  .superRefine((input, ctx) =>
+    validateOptionalDateTimeRange(input, ctx, 'endTime must be after startTime'),
+  );
+export type UpdateOnCallDeployment = z.infer<typeof UpdateOnCallDeploymentSchema>;
+
+export const RemoveOnCallDeploymentSchema = z.object({ reason: DeploymentChangeReasonSchema });
+export const OnCallDeploymentDeletedSchema = z.object({
+  deleted: z.literal(true),
+  deploymentId: IdSchema,
+});
+
 export const OnCallComplianceCheckSchema = z.object({
   personId: IdSchema,
   rotationId: IdSchema.nullable(),
@@ -112,9 +143,23 @@ export type OnCallComplianceCheck = z.infer<typeof OnCallComplianceCheckSchema>;
 
 export const OnCallComplianceQuerySchema = z.object({
   personId: IdSchema.optional(),
-  nextShiftStart: DateTimeSchema.optional(),
+  nextShiftStart: DateTimeSchema,
 });
-export type OnCallComplianceQuery = z.infer<typeof OnCallComplianceQuerySchema>;
+
+export const OnCallPeopleQuerySchema = z.object({ organizationUnitId: IdSchema });
+/** One entry per appointment in the unit that can be put on call. */
+export const OnCallPeopleSchema = z.object({
+  items: z.array(
+    z.object({
+      personId: IdSchema,
+      assignmentId: IdSchema,
+      label: z.string(),
+      firstName: z.string(),
+      lastName: z.string(),
+    }),
+  ),
+});
+export type OnCallPeople = z.infer<typeof OnCallPeopleSchema>;
 
 export const OnCallRotationPageSchema = CursorPageSchema(OnCallRotationSchema);
 export const OnCallDeploymentPageSchema = CursorPageSchema(OnCallDeploymentSchema);

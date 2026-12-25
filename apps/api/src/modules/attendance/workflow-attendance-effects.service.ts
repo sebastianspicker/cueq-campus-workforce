@@ -1,10 +1,11 @@
 /** Owns booking and time-account mutations caused by approved workflows. */
 import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { WorkflowType } from '@cueq/database';
+import { BookingSource, WorkflowType } from '@cueq/database';
 import {
   BookingCorrectionPayloadSchema,
   isBookingDurationAllowed,
-  OvertimeApprovalRequestSchema,
+  MissingBookingPayloadSchema,
+  OvertimeApprovalPayloadSchema,
 } from '@cueq/contracts';
 import type {
   AttendanceWorkflowEffectsPort,
@@ -13,7 +14,13 @@ import type {
 } from '../../application/ports/workflow-side-effects.port.js';
 import { bookingOverlapWhere } from '../../persistence/queries/booking-overlap.js';
 import { assertProjectAllocationsFit } from '../projects/public.js';
-import { AuditHelper } from '../audit/public.js';
+import { AuditHelper, EventOutboxHelper } from '../audit/public.js';
+import { AssignmentHelper } from '../people/public.js';
+import { assertNoAbsenceForbidsWork, writeBookingCreation } from './booking-create.writer.js';
+import { requireActiveTimeType } from './active-time-type.js';
+import { correctCallOut } from '../../application/roster/deployment-booking-sync.js';
+import { assertNotAfterTomorrow } from '../../application/time/booking-horizon.js';
+import { overtimeInstant } from './approved-overtime.js';
 
 type BookingForCorrection = {
   assignmentId: string;
@@ -46,18 +53,23 @@ function correctedBookingRange(
   if (endTime && !isBookingDurationAllowed(startTime, endTime)) {
     throw new BadRequestException('Corrected booking duration must not exceed 7 days.');
   }
+  assertNotAfterTomorrow(startTime, endTime);
   return { startTime, endTime };
 }
 
 @Injectable()
 export class WorkflowAttendanceEffectsService implements AttendanceWorkflowEffectsPort {
-  constructor(@Inject(AuditHelper) private readonly auditHelper: AuditHelper) {}
+  constructor(
+    @Inject(AuditHelper) private readonly auditHelper: AuditHelper,
+    @Inject(EventOutboxHelper) private readonly eventOutboxHelper: EventOutboxHelper,
+    @Inject(AssignmentHelper) private readonly assignmentHelper: AssignmentHelper,
+  ) {}
 
   async validateWorkflowPreApproval({ decision, tx }: WorkflowPreApprovalInput) {
     if (decision.type !== WorkflowType.OVERTIME_APPROVAL || decision.entityType !== 'TimeAccount') {
       return;
     }
-    const request = OvertimeApprovalRequestSchema.parse(decision.requestPayload ?? {});
+    const request = OvertimeApprovalPayloadSchema.parse(decision.requestPayload ?? {});
     if (
       !decision.assignmentId ||
       (request.assignmentId && request.assignmentId !== decision.assignmentId)
@@ -88,12 +100,51 @@ export class WorkflowAttendanceEffectsService implements AttendanceWorkflowEffec
       await this.applyBookingCorrection(actorId, decision, reason, tx);
     }
     if (
-      decision.type === WorkflowType.OVERTIME_APPROVAL &&
-      decision.entityType === 'TimeAccount' &&
+      decision.type === WorkflowType.BOOKING_CORRECTION &&
+      decision.entityType === 'EmploymentAssignment' &&
       action === 'APPROVE'
     ) {
+      await this.applyMissingBooking(actorId, decision, reason, tx);
+    }
+    if (decision.type === WorkflowType.OVERTIME_APPROVAL && action === 'APPROVE') {
       await this.applyOvertimeApproval(actorId, decision, reason, tx);
     }
+  }
+
+  private async applyMissingBooking(
+    actorId: string,
+    decision: WorkflowEffectInput['decision'],
+    reason: string | undefined,
+    tx: WorkflowEffectInput['tx'],
+  ) {
+    const missing = MissingBookingPayloadSchema.parse(decision.requestPayload ?? {});
+    if (missing.assignmentId !== decision.assignmentId) {
+      throw new BadRequestException('Booking appointment does not match its workflow.');
+    }
+    const startTime = new Date(missing.startTime);
+    const endTime = new Date(missing.endTime);
+    const resolved = await this.assignmentHelper.resolveInterval(
+      missing.personId,
+      startTime,
+      endTime,
+      missing.assignmentId,
+      tx,
+      { termsAtStart: true },
+    );
+    await writeBookingCreation(tx, {
+      actorId,
+      parsed: { ...missing, source: BookingSource.MANUAL },
+      resolved,
+      startTime,
+      endTime,
+      from: startTime,
+      assignmentHelper: this.assignmentHelper,
+      // The decision has locked the month and checked it before this effect runs.
+      assertClosingUnlocked: async () => undefined,
+      auditHelper: this.auditHelper,
+      eventOutboxHelper: this.eventOutboxHelper,
+      request: { workflowId: decision.id, reason },
+    });
   }
 
   private async applyBookingCorrection(
@@ -117,6 +168,7 @@ export class WorkflowAttendanceEffectsService implements AttendanceWorkflowEffec
         timeTypeId: true,
         startTime: true,
         endTime: true,
+        timeType: { select: { category: true } },
       },
     });
     if (!booking) throw new NotFoundException('Booking not found for approved correction.');
@@ -138,11 +190,23 @@ export class WorkflowAttendanceEffectsService implements AttendanceWorkflowEffec
     if (overlap)
       throw new BadRequestException('Corrected booking overlaps with an existing booking.');
 
+    await assertNoAbsenceForbidsWork(tx, { ...booking, startTime, endTime }, booking);
+    // A booking keeps a type that was switched off since; only a new choice must be active.
+    if (correction.timeTypeId && correction.timeTypeId !== booking.timeTypeId) {
+      await requireActiveTimeType(tx, correction.timeTypeId);
+    }
     await assertProjectAllocationsFit(tx, booking.id, startTime, endTime, correction.timeTypeId);
     const updated = await tx.booking.update({
       where: { id: booking.id },
       data: { startTime, endTime, timeTypeId: correction.timeTypeId ?? booking.timeTypeId },
+      include: { timeType: { select: { code: true, category: true } } },
     });
+    const callOut = await correctCallOut(
+      tx,
+      booking.personId,
+      { ...booking, category: booking.timeType.category },
+      { ...updated, category: updated.timeType.category },
+    );
     await this.auditHelper.appendAudit(
       {
         actorId,
@@ -160,8 +224,24 @@ export class WorkflowAttendanceEffectsService implements AttendanceWorkflowEffec
           startTime: updated.startTime.toISOString(),
           endTime: updated.endTime?.toISOString() ?? null,
           workflowId: decision.id,
+          ...callOut,
         },
         reason,
+      },
+      tx,
+    );
+    await this.eventOutboxHelper.enqueueDomainEvent(
+      {
+        eventType: 'booking.updated',
+        aggregateType: 'Booking',
+        aggregateId: updated.id,
+        payload: {
+          personId: updated.personId,
+          assignmentId: updated.assignmentId,
+          timeTypeCode: updated.timeType.code,
+          source: updated.source,
+          workflowId: decision.id,
+        },
       },
       tx,
     );
@@ -173,25 +253,43 @@ export class WorkflowAttendanceEffectsService implements AttendanceWorkflowEffec
     reason: string | undefined,
     tx: WorkflowEffectInput['tx'],
   ) {
-    const request = OvertimeApprovalRequestSchema.parse(decision.requestPayload ?? {});
+    const request = OvertimeApprovalPayloadSchema.parse(decision.requestPayload ?? {});
     if (
       !decision.assignmentId ||
       (request.assignmentId && request.assignmentId !== decision.assignmentId)
     ) {
       throw new BadRequestException('Overtime approval appointment does not match its workflow.');
     }
+    // Requests filed before this change name their account; the others only the appointment.
+    const at = overtimeInstant(request.periodEnd);
     const account = await tx.timeAccount.findFirst({
       where: {
-        id: decision.entityId,
         personId: request.personId,
         assignmentId: decision.assignmentId,
-        periodStart: { lte: new Date(request.periodStart) },
-        periodEnd: { gte: new Date(request.periodEnd) },
+        ...(decision.entityType === 'TimeAccount'
+          ? { id: decision.entityId }
+          : { periodStart: { lte: at }, periodEnd: { gt: at } }),
       },
       orderBy: { periodStart: 'desc' },
     });
-    if (!account)
-      throw new NotFoundException('No matching time account found for overtime approval.');
+    if (!account) {
+      if (decision.entityType === 'TimeAccount') {
+        throw new NotFoundException('No matching time account found for overtime approval.');
+      }
+      // The hours are added when HR prepares the account.
+      await this.auditHelper.appendAudit(
+        {
+          actorId,
+          action: 'OVERTIME_APPROVED',
+          entityType: 'EmploymentAssignment',
+          entityId: decision.assignmentId,
+          after: { overtimeHours: request.overtimeHours, workflowId: decision.id },
+          reason,
+        },
+        tx,
+      );
+      return;
+    }
 
     const nextOvertimeHours =
       Number(Number(account.overtimeHours).toFixed(2)) + request.overtimeHours;

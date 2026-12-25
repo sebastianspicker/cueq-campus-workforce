@@ -28,17 +28,17 @@ for (const [address, prefix] of [
   NON_PUBLIC_ADDRESSES.addSubnet(address, prefix, 'ipv4');
 }
 
+// Only global unicast is ever public, so mapped, NAT64, local and future ranges need no entry.
+const GLOBAL_UNICAST = new BlockList();
+GLOBAL_UNICAST.addSubnet('2000::', 3, 'ipv6');
+
+// The parts of it that lead to other networks: protocol assignments with Teredo, documentation,
+// and 6to4, which wraps an IPv4 address that may be private.
 for (const [address, prefix] of [
-  ['::', 96],
-  ['::1', 128],
-  ['100::', 64],
-  ['2001:2::', 48],
-  ['2001:10::', 28],
+  ['2001::', 23],
   ['2001:db8::', 32],
-  ['fc00::', 7],
-  ['fe80::', 10],
-  ['fec0::', 10],
-  ['ff00::', 8],
+  ['2002::', 16],
+  ['3fff::', 20],
 ] as const) {
   NON_PUBLIC_ADDRESSES.addSubnet(address, prefix, 'ipv6');
 }
@@ -79,10 +79,6 @@ function isLocalHostname(hostname: string): boolean {
   );
 }
 
-function mappedIpv4(address: string): string | null {
-  return /^::ffff:(\d+\.\d+\.\d+\.\d+)$/iu.exec(address)?.[1] ?? null;
-}
-
 /** @internal Identifies addresses eligible for outbound webhook delivery. */
 function isPublicWebhookAddress(address: string): boolean {
   const normalized = normalizeHostname(address);
@@ -90,14 +86,11 @@ function isPublicWebhookAddress(address: string): boolean {
   if (family === 4) {
     return !NON_PUBLIC_ADDRESSES.check(normalized, 'ipv4');
   }
-  if (family !== 6) {
-    return false;
-  }
-
-  const mapped = mappedIpv4(normalized);
-  return mapped
-    ? !NON_PUBLIC_ADDRESSES.check(mapped, 'ipv4')
-    : !NON_PUBLIC_ADDRESSES.check(normalized, 'ipv6');
+  return (
+    family === 6 &&
+    GLOBAL_UNICAST.check(normalized, 'ipv6') &&
+    !NON_PUBLIC_ADDRESSES.check(normalized, 'ipv6')
+  );
 }
 
 function assertUrlShape(url: string): URL {

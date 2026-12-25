@@ -1,28 +1,15 @@
-import type { WorkspaceIconName } from '../WorkspaceIcon';
+import type { UserProfile } from '@cueq/contracts';
 
-export type CueqRole =
-  | 'EMPLOYEE'
-  | 'TEAM_LEAD'
-  | 'SHIFT_PLANNER'
-  | 'HR'
-  | 'PAYROLL'
-  | 'ADMIN'
-  | 'DATA_PROTECTION'
-  | 'WORKS_COUNCIL';
+type CueqRole = UserProfile['role'];
 
-export interface MeProfile {
-  id: string;
-  email: string;
-  role: CueqRole;
-  organizationUnitId: string;
-  firstName: string;
-  lastName: string;
-}
+export type MeProfile = UserProfile;
 
 export type SessionPhase = 'loading' | 'ready' | 'error' | 'offline';
 
 export interface SessionState {
   assignmentId: string | null;
+  /** Name of the chosen appointment, if there is more than one to choose from. */
+  assignmentLabel: string | null;
   phase: SessionPhase;
   profile: MeProfile | null;
   lastSuccessfulAt: number | null;
@@ -38,17 +25,15 @@ export interface WorkspaceMessages {
   assignmentError: string;
   assignmentEmpty: string;
   assignmentMore: string;
+  assignmentChooseTitle: string;
+  assignmentChooseHint: string;
+  assignmentInactiveHint: string;
+  assignmentNone: string;
+  assignmentReload: string;
   title: string;
-  brandDescriptor: string;
-  universityName: string;
-  workforceSection: string;
-  operationsSection: string;
-  todaySection: string;
-  timeSection: string;
-  planningSection: string;
-  decisionsSection: string;
-  insightsSection: string;
-  settingsSection: string;
+  home: string;
+  account: string;
+  areas: Record<NavAreaKey, string>;
   skipLink: string;
   localeSwitch: string;
   errorTitle: string;
@@ -61,16 +46,22 @@ export interface WorkspaceMessages {
   sessionOffline: string;
   sessionError: string;
   sessionRetry: string;
-  sessionSettings: string;
+  signInTitle: string;
+  signInHint: string;
+  signIn: string;
   commandSearch: string;
   commandPlaceholder: string;
   commandNoResults: string;
+  /** Follows the number of hits. */
+  commandCount: string;
   commandOpen: string;
   commandClose: string;
   commandTheme: string;
   themeToDark: string;
   themeToLight: string;
-  organizationUnit: string;
+  /** Both hold `{count}`. */
+  waitingRequests: string;
+  unreadMessages: string;
   nav: Record<string, string>;
   roles: Record<CueqRole, string>;
 }
@@ -85,12 +76,21 @@ export interface AppWorkspaceProps {
 export interface NavItem {
   key: string;
   path: string;
-  icon: WorkspaceIconName;
+  /** Shown to these roles, or to holders of one of the rights; to everyone if neither is set. */
   roles?: readonly CueqRole[];
+  capabilities?: MeProfile['capabilities'];
 }
 
-export interface NavGroup {
-  key: 'time' | 'planning' | 'decisions' | 'insights';
-  labelKey: 'timeSection' | 'planningSection' | 'decisionsSection' | 'insightsSection';
+type NavAreaKey =
+  | 'time'
+  | 'absence'
+  | 'planning'
+  | 'approvals'
+  | 'closing'
+  | 'records'
+  | 'insights';
+
+export interface NavArea {
+  key: NavAreaKey;
   items: readonly NavItem[];
 }

@@ -54,7 +54,7 @@ export function getPolicyHistory(
   history: ReadonlyArray<PolicyCatalogRule> = POLICY_HISTORY,
 ): PolicyCatalogRule[] {
   if (!type) {
-    return [...history].sort((a, b) => a.type.localeCompare(b.type));
+    return [...history].sort((a, b) => a.type.localeCompare(b.type) || b.version - a.version);
   }
 
   return history.filter((entry) => entry.type === type).sort((a, b) => b.version - a.version);
@@ -89,4 +89,36 @@ export function getActivePolicyBundle(
   }
 
   return resolved.sort((a, b) => a.type.localeCompare(b.type));
+}
+
+/** The rules a working-time calculation needs, one version of each. */
+export interface WorkingTimeRules {
+  breakRule: BreakRule;
+  restRule: RestRule;
+  maxHoursRule: MaxHoursRule;
+  surchargeRule: SurchargeRule;
+}
+
+/** The rules in force on a date; dates before the first version use the first version. */
+export function getWorkingTimeRules(
+  asOf: string,
+  history: ReadonlyArray<PolicyCatalogRule> = POLICY_HISTORY,
+): WorkingTimeRules {
+  const active = getActivePolicyBundle(asOf, history);
+  const rule = <T extends PolicyRuleType>(type: T) => {
+    const isType = (entry: PolicyCatalogRule): entry is Extract<PolicyCatalogRule, { type: T }> =>
+      entry.type === type;
+    const first = history
+      .filter(isType)
+      .sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom) || b.version - a.version)[0];
+    const found = active.find(isType) ?? (first && asOf < first.effectiveFrom ? first : undefined);
+    if (!found) throw new Error(`No active policy found for ${type} on ${asOf}`);
+    return found;
+  };
+  return {
+    breakRule: rule('BREAK_RULE'),
+    restRule: rule('REST_RULE'),
+    maxHoursRule: rule('MAX_HOURS_RULE'),
+    surchargeRule: rule('SURCHARGE_RULE'),
+  };
 }

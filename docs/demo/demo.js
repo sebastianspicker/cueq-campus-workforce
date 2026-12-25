@@ -1,496 +1,470 @@
-const demoData = {
-  bookings: [
-    {
-      id: 'b1',
-      date: '31.08.2026',
-      type: 'Kommen',
-      time: '08:07',
-      source: 'Terminal',
-      status: 'Bestätigt',
-    },
-    {
-      id: 'b2',
-      date: '31.08.2026',
-      type: 'Pause',
-      time: '12:14–12:42',
-      source: 'Automatisch',
-      status: 'Bestätigt',
-    },
-    {
-      id: 'b3',
-      date: '31.08.2026',
-      type: 'Kommen',
-      time: '12:42',
-      source: 'Terminal',
-      status: 'Laufend',
-    },
-    {
-      id: 'b4',
-      date: '28.08.2026',
-      type: 'Kommen',
-      time: '08:11',
-      source: 'Terminal',
-      status: 'Bestätigt',
-    },
-    {
-      id: 'b5',
-      date: '28.08.2026',
-      type: 'Gehen',
-      time: '—',
-      source: '—',
-      status: 'Unvollständig',
-    },
-    {
-      id: 'b6',
-      date: '27.08.2026',
-      type: 'Arbeitszeit',
-      time: '08:04–16:31',
-      source: 'Terminal',
-      status: 'Bestätigt',
-    },
-  ],
-  approvals: [
-    {
-      id: 'a1',
-      person: 'Jonas Weber',
-      initials: 'JW',
-      title: 'Urlaub · 5 Arbeitstage',
-      period: '14.–18. September 2026',
-      submitted: '28.08.2026 · 10:14',
-      due: 'Heute',
-      status: 'Offen',
-      note: 'Vertretung im Team ist mit Lena Vogt abgestimmt.',
-    },
-    {
-      id: 'a2',
-      person: 'Lena Vogt',
-      initials: 'LV',
-      title: 'Buchungskorrektur',
-      period: '28. August · Gehen 16:18',
-      submitted: '30.08.2026 · 08:43',
-      due: 'Morgen',
-      status: 'Offen',
-      note: 'Das Terminal war beim Verlassen des Gebäudes nicht verfügbar.',
-    },
-    {
-      id: 'a3',
-      person: 'Amir Haddad',
-      initials: 'AH',
-      title: 'Mehrarbeit · 3:30 Std.',
-      period: 'August 2026',
-      submitted: '27.08.2026 · 15:06',
-      due: '2 Tage überfällig',
-      status: 'Offen',
-      note: 'Mehrarbeit im Rahmen der Einschreibungsphase.',
-    },
-  ],
-};
-
-const viewLabels = {
-  heute: 'Heute',
-  buchungen: 'Buchungen',
-  genehmigungen: 'Genehmigungen',
-};
+/** The demo keeps everything in memory: no request, no storage. Times are minutes of the day. */
+const NOW = 14 * 60 + 26;
+const START = 6 * 60;
+const SPAN = 14 * 60;
+const TARGET = 478;
+const DAYS = [
+  ['Montag', 9],
+  ['Dienstag', 10],
+  ['Mittwoch', 11],
+  ['Donnerstag', 12],
+  ['Freitag', 13],
+];
+const TODAY = 3;
 
 const state = {
-  view: 'heute',
-  selectedApproval: 0,
-  clockedIn: true,
-  paletteIndex: 0,
-  toastTimer: null,
+  blocks: [
+    { day: 0, from: 482, to: 730 },
+    { day: 0, from: 765, to: 996 },
+    { day: 1, from: 475, to: 720 },
+    { day: 1, from: 755, to: 1040 },
+    { day: 2, from: 490, to: 725 },
+    { day: 2, from: 760, to: 1015 },
+    { day: 3, from: 454, to: 722 },
+    { day: 3, from: 758, to: null },
+  ],
+  day: TODAY,
+  correcting: null,
+  list: 'waiting',
+  open: 0,
+  requests: [
+    {
+      person: 'Jonas Becker',
+      kind: 'Abwesenheit',
+      line: 'Urlaub, 7.–10. April 2026',
+      filed: '10. März 2026',
+      due: 'bis 16. März 2026',
+      facts: [
+        ['Zeitraum', '7.–10. April 2026'],
+        ['Arbeitstage', '4'],
+        ['Urlaub 2026 danach', 'noch 18 Tage'],
+        ['Gleichzeitig abwesend', 'Mira Sommer, 9.–10. April 2026'],
+        ['Schon eingeplant', 'nichts'],
+      ],
+    },
+    {
+      person: 'Mira Sommer',
+      kind: 'Korrektur einer Buchung',
+      line: 'Korrektur, 5. März 2026, 08:00–12:00',
+      filed: '6. März 2026',
+      due: 'überfällig seit 11. März 2026',
+      overdue: true,
+      facts: [
+        ['Bisher', '5. März 2026, 08:30–12:00, Arbeit'],
+        ['Neu', '5. März 2026, 08:00–12:00, Arbeit'],
+        ['Begründung', 'Das Terminal am Eingang war aus.'],
+      ],
+    },
+    {
+      person: 'Ali Demir',
+      kind: 'Überstunden',
+      line: '6,5 Stunden im Februar 2026',
+      filed: '11. März 2026',
+      due: 'bis 17. März 2026',
+      facts: [
+        ['Monat', 'Februar 2026'],
+        ['Beantragt', '6,5 Stunden'],
+        ['Begründung', 'Umzug des Magazins an zwei Abenden.'],
+      ],
+    },
+  ],
+  mine: [],
 };
 
-const commands = [
-  { label: 'Heute öffnen', hint: 'Persönlich', action: () => navigate('heute') },
-  { label: 'Buchungen öffnen', hint: 'Persönlich', action: () => navigate('buchungen') },
-  { label: 'Genehmigungen öffnen', hint: 'Team', action: () => navigate('genehmigungen') },
-  { label: 'Farbschema wechseln', hint: 'Darstellung', action: () => toggleTheme() },
-  { label: 'Demo-Daten zurücksetzen', hint: 'Lokal', action: () => window.location.reload() },
-];
+const $ = (selector) => document.querySelector(selector);
+const clock = (minutes) =>
+  `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+const minutesOf = (text) => Number(text.slice(0, 2)) * 60 + Number(text.slice(3, 5));
+const hours = (minutes) => `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')}`;
+const share = (minutes) => `${((minutes / SPAN) * 100).toFixed(2)}%`;
+const running = () => state.blocks.find((block) => block.to === null);
 
-const commandDialog = document.querySelector('[data-command-dialog]');
-const commandSearch = document.querySelector('[data-command-search]');
-const commandResults = document.querySelector('[data-command-results]');
-const approvalList = document.querySelector('[data-approval-list]');
-const approvalDetail = document.querySelector('[data-approval-detail]');
-const bookingsBody = document.querySelector('[data-bookings-body]');
-const sidebar = document.querySelector('[data-demo-sidebar]');
-const scrim = document.querySelector('[data-demo-scrim]');
-const toast = document.querySelector('[data-demo-toast]');
-const menuButton = document.querySelector('[data-demo-open-nav]');
-const main = document.querySelector('#demo-main');
-const mobileNavigation = window.matchMedia('(max-width: 56rem)');
-
-function showToast(message) {
-  window.clearTimeout(state.toastTimer);
-  toast.textContent = message;
-  toast.hidden = false;
-  state.toastTimer = window.setTimeout(() => {
-    toast.hidden = true;
-  }, 2800);
-}
-
-function navigate(view, updateHistory = true) {
-  if (!Object.hasOwn(viewLabels, view)) view = 'heute';
-  state.view = view;
-  document.querySelectorAll('[data-demo-panel]').forEach((panel) => {
-    panel.hidden = panel.dataset.demoPanel !== view;
-  });
-  document.querySelectorAll('[data-demo-view]').forEach((control) => {
-    if (control.closest('.demo-nav')) {
-      if (control.dataset.demoView === view) control.setAttribute('aria-current', 'page');
-      else control.removeAttribute('aria-current');
-    }
-  });
-  document.querySelector('[data-view-label]').textContent = viewLabels[view];
-  document.title = `cueq · ${viewLabels[view]} · Demo`;
-  if (updateHistory) window.history.pushState({ view }, '', `#${view}`);
-  closeNavigation();
-  if (view === 'genehmigungen') renderApprovals();
-  if (updateHistory) {
-    document.querySelector(`[data-demo-panel="${view}"] h1`)?.focus({ preventScroll: true });
+/** Builds an element; text is set as text, never as markup. */
+function el(tag, attributes = {}, ...children) {
+  const element = document.createElement(tag);
+  for (const [name, value] of Object.entries(attributes)) {
+    if (name.startsWith('on')) element.addEventListener(name.slice(2), value);
+    else if (value !== null && value !== false) element.setAttribute(name, value);
   }
+  element.append(...children.filter((child) => child !== null));
+  return element;
 }
 
-function openNavigation() {
-  sidebar.dataset.open = 'true';
-  sidebar.inert = false;
-  main.inert = true;
-  menuButton.setAttribute('aria-expanded', 'true');
-  scrim.hidden = false;
-  document.querySelector('[data-demo-close-nav]').focus();
+function lane(day, side, size) {
+  const blocks = state.blocks
+    .filter((block) => block.day === day)
+    .sort((left, right) => left.from - right.from);
+  const items = blocks.flatMap((block, index) => {
+    const to = block.to ?? NOW;
+    const place = (from, length) => `${side}: ${share(from - START)}; ${size}: ${share(length)}`;
+    const worked = el(
+      'div',
+      {
+        class: `cq-block ${block.to === null ? 'cq-block-running' : 'cq-block-worked'}`,
+        style: place(block.from, to - block.from),
+      },
+      el('span', {}, clock(block.from)),
+      block.to === null ? null : el('span', { class: 'cq-sr-only' }, 'bis'),
+      block.to === null ? null : el('span', {}, clock(block.to)),
+    );
+    const next = blocks[index + 1];
+    if (!next || block.to === null) return [worked];
+    const pause = next.from - block.to;
+    return [
+      worked,
+      el(
+        'div',
+        { class: 'cq-block cq-block-gap', style: place(block.to, pause) },
+        el('span', { class: 'cq-sr-only' }, `${pause} Minuten Pause`),
+        el('span', { 'aria-hidden': 'true' }, String(pause)),
+      ),
+    ];
+  });
+  if (day === TODAY)
+    items.push(
+      el('div', {
+        class: 'cq-now',
+        'aria-hidden': 'true',
+        style: `${side}: ${share(NOW - START)}`,
+      }),
+    );
+  return items;
 }
 
-function closeNavigation() {
-  const wasOpen = sidebar.dataset.open === 'true';
-  delete sidebar.dataset.open;
-  scrim.hidden = true;
-  sidebar.inert = mobileNavigation.matches;
-  main.inert = false;
-  menuButton.setAttribute('aria-expanded', 'false');
-  if (wasOpen) menuButton.focus();
-}
+const worked = (day) =>
+  state.blocks
+    .filter((block) => block.day === day)
+    .reduce((sum, block) => sum + (block.to ?? NOW) - block.from, 0);
 
-mobileNavigation.addEventListener('change', closeNavigation);
-
-function readTheme() {
-  try {
-    return localStorage.getItem('cueq-demo-theme') === 'dark' ? 'dark' : 'light';
-  } catch {
-    return 'light';
-  }
-}
-
-function setTheme(theme) {
-  document.documentElement.dataset.theme = theme;
-  const themeButton = document.querySelector('[data-demo-theme]');
-  themeButton.setAttribute('aria-pressed', String(theme === 'dark'));
-  document.querySelector('[data-theme-icon]').textContent = theme === 'dark' ? '☀' : '☾';
-  try {
-    localStorage.setItem('cueq-demo-theme', theme);
-  } catch {}
-}
-
-function toggleTheme() {
-  setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
-  showToast(`Farbschema: ${document.documentElement.dataset.theme === 'dark' ? 'Dunkel' : 'Hell'}`);
+function renderWeek() {
+  const open = running();
+  $('[data-punch-state]').textContent = open ? `Gekommen um ${clock(open.from)}` : '';
+  $('[data-punch]').textContent = open ? 'Gehen buchen' : 'Kommen buchen';
+  const ticks = [6, 8, 10, 12, 14, 16, 18, 20];
+  $('[data-axis]').replaceChildren(
+    ...ticks.map((hour) =>
+      el('span', { style: `left: ${share(hour * 60 - START)}` }, String(hour)),
+    ),
+  );
+  $('[data-week]').replaceChildren(
+    ...DAYS.map(([name, date], day) =>
+      el(
+        'li',
+        { 'aria-current': day === TODAY ? 'date' : null },
+        el('h2', {}, name, el('small', {}, `${date}. März`)),
+        el('div', { class: 'cq-timetable-lane' }, ...lane(day, 'left', 'width')),
+        el(
+          'p',
+          { class: 'cq-timetable-sum' },
+          hours(worked(day)),
+          el('small', {}, `Soll ${hours(TARGET)}`),
+        ),
+      ),
+    ),
+  );
+  $('[data-strip]').replaceChildren(
+    ...DAYS.map(([name, date], day) =>
+      el(
+        'button',
+        {
+          type: 'button',
+          'aria-pressed': String(day === state.day),
+          'aria-label': `${name}, ${date}. März`,
+          onclick: () => {
+            state.day = day;
+            renderWeek();
+            $('[data-strip] [aria-pressed="true"]').focus();
+          },
+        },
+        name.slice(0, 2),
+        el('b', {}, String(date)),
+      ),
+    ),
+  );
+  $('[data-day-title]').replaceChildren(
+    DAYS[state.day][0],
+    el('small', {}, `${hours(worked(state.day))} von ${hours(TARGET)} Stunden`),
+  );
+  $('[data-day]').replaceChildren(
+    ...ticks.map((hour) =>
+      el('i', { 'aria-hidden': 'true', style: `top: ${share(hour * 60 - START)}` }, String(hour)),
+    ),
+    ...lane(state.day, 'top', 'height'),
+  );
+  const count = state.mine.filter((request) => !request.outcome).length;
+  $('[data-open-text]').textContent = count
+    ? `${count === 1 ? 'Ein Antrag' : `${count} Anträge`} von Ihnen ${count === 1 ? 'wartet' : 'warten'} auf eine Entscheidung.`
+    : 'In dieser Woche ist nichts offen.';
 }
 
 function renderBookings() {
-  bookingsBody.replaceChildren(
-    ...demoData.bookings.map((booking) => {
-      const row = document.createElement('tr');
-      const warning = booking.status !== 'Bestätigt' && booking.status !== 'Laufend';
-      row.innerHTML = `
-        <td>${booking.date}</td>
-        <td>${booking.type}</td>
-        <td>${booking.time}</td>
-        <td>${booking.source}</td>
-        <td><span class="demo-chip${warning ? ' warn' : ''}">${booking.status}</span></td>
-        <td><button type="button" data-correct-booking="${booking.id}">Korrigieren</button></td>`;
-      return row;
-    }),
+  $('[data-bookings]').replaceChildren(
+    ...[...state.blocks]
+      .sort((left, right) => right.day - left.day || right.from - left.from)
+      .map((block) => {
+        const [name, date] = DAYS[block.day];
+        const time =
+          block.to === null
+            ? `seit ${clock(block.from)}`
+            : `${clock(block.from)} bis ${clock(block.to)}`;
+        return el(
+          'tr',
+          {},
+          el('th', { scope: 'row' }, `${name.slice(0, 2)}, ${date}.3.2026`),
+          el('td', {}, time, el('small', {}, 'Arbeit')),
+          el('td', { class: 'cq-num' }, block.to === null ? '' : hours(block.to - block.from)),
+          el(
+            'td',
+            { class: 'cq-num' },
+            block.to === null
+              ? ''
+              : el(
+                  'button',
+                  {
+                    type: 'button',
+                    class: 'cq-btn-ghost cq-btn-sm',
+                    'aria-label': `Buchung vom ${date}. März 2026, ${clock(block.from)} korrigieren`,
+                    onclick: () => openCorrection(block),
+                  },
+                  'Korrigieren',
+                ),
+          ),
+        );
+      }),
   );
 }
 
-function addBooking() {
-  if (demoData.bookings.some((booking) => booking.id === 'demo-manual')) {
-    showToast('Die Demo-Buchung wurde bereits ergänzt.');
-    return;
-  }
-  demoData.bookings.unshift({
-    id: 'demo-manual',
-    date: '26.08.2026',
-    type: 'Arbeitszeit',
-    time: '08:15–16:20',
-    source: 'Manuell',
-    status: 'Korrektur beantragt',
+function openCorrection(block) {
+  state.correcting = block;
+  const form = $('[data-correction]');
+  form.hidden = false;
+  form.elements.from.value = clock(block.from);
+  form.elements.to.value = clock(block.to);
+  form.elements.reason.value = '';
+  const title = $('[data-correction-title]');
+  title.textContent = `Buchung vom ${DAYS[block.day][1]}. März 2026 korrigieren`;
+  title.focus();
+}
+
+function sendCorrection(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const [from, to] = [minutesOf(form.elements.from.value), minutesOf(form.elements.to.value)];
+  form.elements.to.setCustomValidity(to > from ? '' : 'Das Ende muss nach dem Beginn liegen.');
+  if (!form.reportValidity()) return;
+  const block = state.correcting;
+  const date = `${DAYS[block.day][1]}. März 2026`;
+  state.mine.unshift({
+    person: 'Lea Leitung',
+    kind: 'Korrektur einer Buchung',
+    line: `Korrektur, ${date}, ${clock(from)}–${clock(to)}`,
+    filed: '12. März 2026',
+    due: 'bis 18. März 2026',
+    waitsFor: 'Hanna Personal',
+    facts: [
+      ['Bisher', `${date}, ${clock(block.from)}–${clock(block.to)}, Arbeit`],
+      ['Neu', `${date}, ${clock(from)}–${clock(to)}, Arbeit`],
+      ['Begründung', form.elements.reason.value.trim()],
+    ],
   });
-  renderBookings();
-  showToast('Synthetische Buchung ergänzt und als Korrektur markiert.');
+  form.hidden = true;
+  say('[data-booking-status]', 'Die Korrektur ist beantragt. Sie steht unter „Meine Anträge“.');
+  renderWeek();
 }
 
-function requestCorrection(id) {
-  const booking = demoData.bookings.find((item) => item.id === id);
-  if (!booking) return;
-  booking.status = 'Korrektur beantragt';
-  renderBookings();
-  showToast(`Korrekturantrag für ${booking.date} angelegt.`);
+function say(region, text) {
+  $(region).replaceChildren(...(text ? [el('p', { class: 'cq-status-ok' }, text)] : []));
 }
 
-function toggleClock() {
-  state.clockedIn = !state.clockedIn;
-  document.querySelector('[data-clock-label]').textContent = state.clockedIn
-    ? 'Gehen buchen'
-    : 'Buchung zurücksetzen';
-  const liveEvent = document.querySelector('[data-live-event]');
-  liveEvent.innerHTML = state.clockedIn
-    ? '<i class="live"></i><strong>12:42</strong> Kommen · laufend'
-    : '<i class="ok"></i><strong>12:42–16:42</strong> Arbeitszeit';
-  document.querySelector('[data-now-marker]').hidden = !state.clockedIn;
-  const booking = demoData.bookings.find((item) => item.id === 'b3');
-  if (booking) {
-    booking.type = state.clockedIn ? 'Kommen' : 'Arbeitszeit';
-    booking.time = state.clockedIn ? '12:42' : '12:42–16:42';
-    booking.status = state.clockedIn ? 'Laufend' : 'Bestätigt';
-  }
-  renderBookings();
-  showToast(
-    state.clockedIn
-      ? 'Tagesjournal auf den Demo-Ausgangszustand zurückgesetzt.'
-      : 'Gehen um 16:42 gebucht. Tagesjournal aktualisiert.',
+/** Phones show the list or one request, wider screens both. */
+function closeOnPhone() {
+  if (window.matchMedia('(width <= 60rem)').matches) delete $('[data-split]').dataset.open;
+  else $('[data-split]').dataset.open = 'true';
+}
+
+function renderRequests() {
+  const waiting = state.requests.filter((request) => !request.outcome);
+  const count = $('[data-count]');
+  count.textContent = String(waiting.length);
+  count.hidden = waiting.length === 0;
+  const items = state.list === 'waiting' ? waiting : state.mine;
+  for (const button of document.querySelectorAll('[data-list]'))
+    button.setAttribute('aria-pressed', String(button.dataset.list === state.list));
+  const empty = $('[data-no-requests]');
+  empty.hidden = items.length > 0;
+  empty.textContent =
+    state.list === 'waiting'
+      ? 'Zurzeit wartet kein Antrag auf Ihre Entscheidung.'
+      : 'Sie haben noch keinen Antrag gestellt.';
+  state.open = Math.min(state.open, Math.max(items.length - 1, 0));
+  $('[data-requests]').replaceChildren(
+    ...items.map((request, index) =>
+      el(
+        'li',
+        {},
+        el(
+          'button',
+          {
+            type: 'button',
+            'aria-current': index === state.open ? 'true' : null,
+            onclick: () => {
+              state.open = index;
+              say('[data-request-status]', '');
+              renderRequests();
+              $('[data-split]').dataset.open = 'true';
+              $('#request-title').focus();
+            },
+          },
+          el('strong', {}, request.person),
+          el('span', {}, request.line),
+          el('small', { 'data-overdue': request.overdue ? 'true' : null }, request.due),
+        ),
+      ),
+    ),
+  );
+  $('[data-request]').replaceChildren(...(items[state.open] ? [detail(items[state.open])] : []));
+}
+
+function detail(request) {
+  const own = state.list === 'mine';
+  const note = el('textarea', { rows: '3', maxlength: '1000', id: 'note' });
+  const decide = (outcome) => {
+    note.setCustomValidity(
+      outcome === 'abgelehnt' && !note.value.trim() ? 'Bitte begründen Sie die Ablehnung.' : '',
+    );
+    if (!note.reportValidity()) return;
+    request.outcome = outcome;
+    say('[data-request-status]', `${request.kind} von ${request.person}: ${outcome}.`);
+    closeOnPhone();
+    renderRequests();
+    $('[data-view="antraege"] h1').focus();
+  };
+  return el(
+    'article',
+    { class: 'cq-detail', 'aria-labelledby': 'request-title' },
+    el(
+      'button',
+      {
+        type: 'button',
+        class: 'cq-btn-link cq-split-back',
+        onclick: closeOnPhone,
+      },
+      'Zurück zur Liste',
+    ),
+    el(
+      'h2',
+      { id: 'request-title', tabindex: '-1' },
+      own ? request.kind : `${request.kind}: ${request.person}`,
+    ),
+    el(
+      'ol',
+      { class: 'cq-route', 'aria-label': 'Weg des Antrags' },
+      el(
+        'li',
+        { 'data-state': 'done' },
+        el('strong', {}, `Gestellt von ${request.person}`),
+        request.filed,
+      ),
+      el(
+        'li',
+        { 'data-state': 'current', 'aria-current': 'step' },
+        el('strong', {}, `Wartet auf ${request.waitsFor ?? 'Lea Leitung'}`),
+        request.due,
+      ),
+    ),
+    el(
+      'dl',
+      { class: 'cq-kv-grid' },
+      ...request.facts.map(([term, value]) =>
+        el('div', {}, el('dt', {}, term), el('dd', {}, value)),
+      ),
+    ),
+    own
+      ? null
+      : el(
+          'section',
+          { 'aria-labelledby': 'decision-title' },
+          el('h3', { id: 'decision-title' }, 'Entscheiden'),
+          el(
+            'div',
+            { class: 'cq-form-field' },
+            el('label', { class: 'cq-form-label', for: 'note' }, `Anmerkung für ${request.person}`),
+            note,
+            el('p', { class: 'cq-form-hint' }, 'Bei einer Ablehnung nötig.'),
+          ),
+          el(
+            'div',
+            { class: 'cq-inline-actions' },
+            el('button', { type: 'button', onclick: () => decide('genehmigt') }, 'Genehmigen'),
+            el(
+              'button',
+              {
+                type: 'button',
+                class: 'cq-btn-secondary',
+                onclick: () => decide('abgelehnt'),
+              },
+              'Ablehnen',
+            ),
+          ),
+        ),
   );
 }
 
-function openApprovalCount() {
-  return demoData.approvals.filter((approval) => approval.status === 'Offen').length;
+function show(focus) {
+  const wanted = window.location.hash.slice(1);
+  const view = ['woche', 'buchungen', 'antraege'].includes(wanted) ? wanted : 'woche';
+  for (const section of document.querySelectorAll('[data-view]'))
+    section.hidden = section.dataset.view !== view;
+  for (const link of document.querySelectorAll('[data-area]')) {
+    const active = link.dataset.area.split(' ').includes(view);
+    link.toggleAttribute('data-active', active);
+    if (active) link.setAttribute('aria-current', 'true');
+    else link.removeAttribute('aria-current');
+  }
+  for (const link of document.querySelectorAll('[data-demo-view]')) {
+    if (link.dataset.demoView === view) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
+  $('[data-pages]').hidden = view === 'antraege';
+  renderWeek();
+  renderBookings();
+  renderRequests();
+  if (focus) $(`[data-view="${view}"] h1`).focus();
 }
 
-function renderApprovals() {
-  if (state.selectedApproval >= demoData.approvals.length) state.selectedApproval = 0;
-  document.querySelectorAll('[data-approval-count]').forEach((node) => {
-    node.textContent = String(openApprovalCount());
-    node.hidden = openApprovalCount() === 0 && Boolean(node.closest('.demo-nav'));
+$('[data-punch]').addEventListener('click', () => {
+  const open = running();
+  if (open) open.to = NOW;
+  else state.blocks.push({ day: TODAY, from: NOW, to: null });
+  renderWeek();
+});
+$('[data-correction]').addEventListener('submit', sendCorrection);
+$('[data-correction]').addEventListener('input', () =>
+  $('[data-correction]').elements.to.setCustomValidity(''),
+);
+$('[data-cancel]').addEventListener('click', () => {
+  $('[data-correction]').hidden = true;
+  $('[data-view="buchungen"] h1').focus();
+});
+for (const button of document.querySelectorAll('[data-list]'))
+  button.addEventListener('click', () => {
+    state.list = button.dataset.list;
+    state.open = 0;
+    say('[data-request-status]', '');
+    renderRequests();
   });
-  approvalList.replaceChildren(
-    ...demoData.approvals.map((approval, index) => {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'demo-inbox-item';
-      button.setAttribute('role', 'option');
-      button.tabIndex = index === state.selectedApproval ? 0 : -1;
-      button.setAttribute('aria-selected', String(index === state.selectedApproval));
-      button.dataset.approvalIndex = String(index);
-      const urgency = approval.due.includes('überfällig') || approval.due === 'Heute';
-      button.innerHTML = `
-        <span class="demo-inbox-item-head"><strong>${approval.person}</strong><span class="demo-chip${urgency ? ' warn' : ''}">${approval.status}</span></span>
-        <p>${approval.title}</p>
-        <small>${approval.period} · ${approval.due}</small>`;
-      return button;
-    }),
-  );
-  renderApprovalDetail();
-}
-
-function renderApprovalDetail() {
-  const approval = demoData.approvals[state.selectedApproval];
-  if (!approval) {
-    approvalDetail.innerHTML =
-      '<h2>Keine offenen Anträge</h2><p>Alle Entscheidungen sind bearbeitet.</p>';
-    return;
-  }
-  const decisionControls =
-    approval.status === 'Offen'
-      ? `<div class="demo-decision-actions">
-        <button class="approve" type="button" data-approval-decision="Genehmigt">Genehmigen <kbd>a</kbd></button>
-        <button class="reject" type="button" data-approval-decision="Abgelehnt">Ablehnen <kbd>x</kbd></button>
-      </div>`
-      : '<p class="demo-decision-note">Diese Demo-Entscheidung ist im lokalen Datensatz abgeschlossen. Neu laden setzt alle Beispieldaten zurück.</p>';
-  approvalDetail.innerHTML = `
-    <p class="demo-eyebrow">Antrag · ${approval.status}</p>
-    <h2>${approval.title}</h2>
-    <p>${approval.person}</p>
-    <div class="demo-facts">
-      <div><small>Zeitraum</small><strong>${approval.period}</strong></div>
-      <div><small>Frist</small><strong>${approval.due}</strong></div>
-      <div><small>Eingereicht</small><strong>${approval.submitted}</strong></div>
-      <div><small>Status</small><strong>${approval.status}</strong></div>
-    </div>
-    <p class="demo-decision-note"><strong>Kontext:</strong> ${approval.note}</p>
-    ${decisionControls}`;
-}
-
-function selectApproval(index) {
-  const nextIndex = Math.max(0, Math.min(index, demoData.approvals.length - 1));
-  state.selectedApproval = nextIndex;
-  renderApprovals();
-  document.querySelector(`[data-approval-index="${nextIndex}"]`)?.focus();
-}
-
-function decideApproval(status) {
-  const approval = demoData.approvals[state.selectedApproval];
-  if (!approval || approval.status !== 'Offen') {
-    showToast('Dieser Antrag ist bereits entschieden.');
-    return;
-  }
-  approval.status = status;
-  renderApprovals();
-  document.querySelector(`[data-approval-index="${state.selectedApproval}"]`)?.focus();
-  showToast(`${approval.person}: ${status}. Offener Eingang: ${openApprovalCount()}.`);
-}
-
-function filteredCommands() {
-  const query = commandSearch.value.trim().toLocaleLowerCase('de');
-  return commands.filter((command) => command.label.toLocaleLowerCase('de').includes(query));
-}
-
-function renderCommands() {
-  const visibleCommands = filteredCommands();
-  if (state.paletteIndex >= visibleCommands.length) state.paletteIndex = 0;
-  document.querySelector('[data-command-empty]').hidden = visibleCommands.length > 0;
-  commandSearch.removeAttribute('aria-activedescendant');
-  if (visibleCommands.length) {
-    commandSearch.setAttribute('aria-activedescendant', `demo-command-${state.paletteIndex}`);
-  }
-  commandResults.replaceChildren(
-    ...visibleCommands.map((command, index) => {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.dataset.commandIndex = String(index);
-      button.id = `demo-command-${index}`;
-      button.setAttribute('role', 'option');
-      button.tabIndex = -1;
-      button.setAttribute('aria-selected', String(index === state.paletteIndex));
-      button.innerHTML = `<span>${command.label}</span><small>${command.hint}</small>`;
-      return button;
-    }),
-  );
-}
-
-function openPalette() {
-  closeNavigation();
-  if (!commandDialog.open) commandDialog.showModal();
-  commandSearch.value = '';
-  state.paletteIndex = 0;
-  renderCommands();
-  window.setTimeout(() => commandSearch.focus(), 0);
-}
-
-function runCommand(index = state.paletteIndex) {
-  const command = filteredCommands()[index];
-  if (!command) return;
-  commandDialog.close();
-  command.action();
-}
-
-document.querySelectorAll('[data-demo-view]').forEach((control) => {
-  control.addEventListener('click', () => navigate(control.dataset.demoView));
+$('[data-demo-reset]').addEventListener('click', () => window.location.reload());
+const themeButton = $('[data-demo-theme]');
+const dark = () =>
+  document.documentElement.dataset.theme
+    ? document.documentElement.dataset.theme === 'dark'
+    : window.matchMedia('(prefers-color-scheme: dark)').matches;
+const nameTheme = () => (themeButton.textContent = dark() ? 'Hell anzeigen' : 'Dunkel anzeigen');
+themeButton.addEventListener('click', () => {
+  document.documentElement.dataset.theme = dark() ? 'light' : 'dark';
+  nameTheme();
 });
-document
-  .querySelector('[data-demo-reset]')
-  .addEventListener('click', () => window.location.reload());
-menuButton.addEventListener('click', openNavigation);
-document.querySelector('[data-demo-close-nav]').addEventListener('click', closeNavigation);
-scrim.addEventListener('click', closeNavigation);
-document.querySelector('[data-demo-theme]').addEventListener('click', toggleTheme);
-document.querySelector('[data-demo-command]').addEventListener('click', openPalette);
-document.querySelector('[data-clock-action]').addEventListener('click', toggleClock);
-document.querySelector('[data-add-booking]').addEventListener('click', addBooking);
-
-bookingsBody.addEventListener('click', (event) => {
-  const button = event.target.closest('[data-correct-booking]');
-  if (button) requestCorrection(button.dataset.correctBooking);
-});
-approvalList.addEventListener('click', (event) => {
-  const button = event.target.closest('[data-approval-index]');
-  if (button) selectApproval(Number.parseInt(button.dataset.approvalIndex, 10));
-});
-approvalDetail.addEventListener('click', (event) => {
-  const button = event.target.closest('[data-approval-decision]');
-  if (button) decideApproval(button.dataset.approvalDecision);
-});
-commandSearch.addEventListener('input', () => {
-  state.paletteIndex = 0;
-  renderCommands();
-});
-commandResults.addEventListener('click', (event) => {
-  const button = event.target.closest('[data-command-index]');
-  if (button) runCommand(Number.parseInt(button.dataset.commandIndex, 10));
-});
-commandDialog.addEventListener('close', () =>
-  document.querySelector('[data-demo-command]').focus(),
-);
-
-window.addEventListener('hashchange', () =>
-  navigate(window.location.hash.slice(1) || 'heute', false),
-);
-window.addEventListener('keydown', (event) => {
-  if (sidebar.dataset.open === 'true') {
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      closeNavigation();
-      return;
-    }
-    if (event.key === 'Tab') {
-      const controls = [...sidebar.querySelectorAll('a[href], button')];
-      const first = controls[0];
-      const last = controls.at(-1);
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    }
-  }
-  const editable = event.target.matches('input, textarea, select, [contenteditable="true"]');
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
-    event.preventDefault();
-    openPalette();
-    return;
-  }
-  if (commandDialog.open) {
-    const count = filteredCommands().length;
-    if (event.key === 'ArrowDown' && count) {
-      event.preventDefault();
-      state.paletteIndex = (state.paletteIndex + 1) % count;
-      renderCommands();
-    } else if (event.key === 'ArrowUp' && count) {
-      event.preventDefault();
-      state.paletteIndex = (state.paletteIndex - 1 + count) % count;
-      renderCommands();
-    } else if (event.key === 'Enter') {
-      event.preventDefault();
-      runCommand();
-    }
-    return;
-  }
-  if (editable || event.metaKey || event.ctrlKey || event.altKey) return;
-  if (
-    event.target.closest('[data-approval-list]') &&
-    ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)
-  ) {
-    event.preventDefault();
-    const index =
-      event.key === 'Home'
-        ? 0
-        : event.key === 'End'
-          ? demoData.approvals.length - 1
-          : state.selectedApproval + (event.key === 'ArrowDown' ? 1 : -1);
-    selectApproval(index);
-    return;
-  }
-  if (event.key === '1') navigate('heute');
-  if (event.key === '2') navigate('buchungen');
-  if (state.view !== 'genehmigungen') return;
-  if (event.key.toLowerCase() === 'j') selectApproval(state.selectedApproval + 1);
-  if (event.key.toLowerCase() === 'k') selectApproval(state.selectedApproval - 1);
-  if (event.key.toLowerCase() === 'a') decideApproval('Genehmigt');
-  if (event.key.toLowerCase() === 'x') decideApproval('Abgelehnt');
-});
-
-setTheme(readTheme());
-renderBookings();
-renderApprovals();
-navigate(window.location.hash.slice(1) || 'heute', false);
+window.addEventListener('hashchange', () => show(true));
+nameTheme();
+closeOnPhone();
+show(false);

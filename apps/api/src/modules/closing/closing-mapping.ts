@@ -59,6 +59,8 @@ export function mapClosingPeriodResponse(period: {
   closedById: string | null;
   leadApprovedAt: Date | null;
   leadApprovedById: string | null;
+  leadApprovalOverrideReason: string | null;
+  reopenedAt: Date | null;
   hrApprovedAt: Date | null;
   hrApprovedById: string | null;
   lockedAt: Date | null;
@@ -83,6 +85,8 @@ export function mapClosingPeriodResponse(period: {
     closedById: period.closedById,
     leadApprovedAt: period.leadApprovedAt?.toISOString() ?? null,
     leadApprovedById: period.leadApprovedById,
+    leadApprovalOverrideReason: period.leadApprovalOverrideReason,
+    reopenedAt: period.reopenedAt?.toISOString() ?? null,
     hrApprovedAt: period.hrApprovedAt?.toISOString() ?? null,
     hrApprovedById: period.hrApprovedById,
     lockedAt: period.lockedAt?.toISOString() ?? null,

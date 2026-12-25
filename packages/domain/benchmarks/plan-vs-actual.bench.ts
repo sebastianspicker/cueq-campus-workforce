@@ -11,7 +11,7 @@ const BOOKINGS_PER_SLOT = 10;
 const MINUTE_MS = 60_000;
 const SLOT_STRIDE_MINUTES = 90;
 const fixtureStartMs = Date.parse('2026-01-05T08:00:00.000Z');
-const EXPECTED_OUTPUT_SHA256 = '5dc9820bd203c9620895b7d5def0c0f319783f3a69b0c0e2c7153a77f6998376';
+const EXPECTED_OUTPUT_SHA256 = '73ad77e06046e6ddeac0916e853a5b5e7dca5242c361f836004b5be0891ad258';
 
 function isoAt(minutesFromStart: number): string {
   return new Date(fixtureStartMs + minutesFromStart * MINUTE_MS).toISOString();

@@ -7,6 +7,7 @@ import {
   type InboxNotificationsPort,
 } from '../../application/ports/inbox-notifications.port.js';
 import { lifecycleToday } from './lifecycle-date.js';
+import { lifecycleFailureCode } from './lifecycle-failure.js';
 
 @Injectable()
 export class LifecycleRemindersService implements OnApplicationBootstrap {
@@ -33,6 +34,7 @@ export class LifecycleRemindersService implements OnApplicationBootstrap {
         where: {
           status: 'OPEN',
           dueDate: { lte: today },
+          instance: { status: { not: 'CANCELLED' } },
           ...(this.cursor ? { id: { gt: this.cursor } } : {}),
         },
         select: { id: true, dueDate: true, responsiblePersonId: true, responsibleGroupId: true },
@@ -43,39 +45,57 @@ export class LifecycleRemindersService implements OnApplicationBootstrap {
       for (const item of tasks) {
         const key = `${item.id}:${item.dueDate.toISOString()}:${item.responsiblePersonId ?? `group:${item.responsibleGroupId}`}`;
         if (this.notified.has(key)) continue;
-        const appended = await this.prisma.$transaction(async (tx) => {
-          const task = await tx.lifecycleTask.findUnique({ where: { id: item.id } });
-          if (!task || task.status !== 'OPEN' || task.dueDate > today) return false;
-          const recipients = task.responsiblePersonId
-            ? [task.responsiblePersonId]
-            : (
-                await tx.taskGroupMember.findMany({
-                  where: { groupId: task.responsibleGroupId ?? '' },
-                  select: { personId: true },
-                  take: 101,
-                })
-              ).map((member) => member.personId);
-          if (recipients.length > 100)
-            throw new Error('Task group exceeds configured recipient bound');
-          await this.notifications.append(
-            tx,
-            recipients.map((recipientId) => ({
-              recipientId,
-              resourceType: 'LifecycleTask',
-              resourceId: task.id,
-              messageCode: 'TASK_DUE',
-              dedupeKey: `task-due:${task.id}:${task.dueDate.toISOString()}:${recipientId}`,
-            })),
+        // One broken task must not keep everybody behind it from being reminded.
+        try {
+          if (await this.remind(item.id, today)) this.notified.add(key);
+        } catch (error) {
+          this.logger.warn(
+            `Reminder for task ${item.id} failed (${lifecycleFailureCode(error)}) and will retry.`,
           );
-          return true;
-        });
-        if (appended) this.notified.add(key);
+        }
       }
       this.cursor = tasks.length === 100 ? tasks.at(-1)?.id : undefined;
-    } catch {
-      this.logger.warn('Task reminders will retry after a storage failure.');
+    } catch (error) {
+      this.logger.warn(`Task reminders paused (${lifecycleFailureCode(error)}) and will retry.`);
     } finally {
       this.running = false;
     }
+  }
+
+  private remind(taskId: string, today: Date) {
+    return this.prisma.$transaction(async (tx) => {
+      const task = await tx.lifecycleTask.findUnique({
+        where: { id: taskId },
+        include: { instance: { select: { status: true } } },
+      });
+      if (
+        !task ||
+        task.status !== 'OPEN' ||
+        task.instance.status === 'CANCELLED' ||
+        task.dueDate > today
+      )
+        return false;
+      const recipients = task.responsiblePersonId
+        ? [task.responsiblePersonId]
+        : (
+            await tx.taskGroupMember.findMany({
+              where: { groupId: task.responsibleGroupId ?? '' },
+              select: { personId: true },
+              take: 101,
+            })
+          ).map((member) => member.personId);
+      if (recipients.length > 100) throw new Error('Task group exceeds configured recipient bound');
+      await this.notifications.append(
+        tx,
+        recipients.map((recipientId) => ({
+          recipientId,
+          resourceType: 'LifecycleTask',
+          resourceId: task.id,
+          messageCode: 'TASK_DUE',
+          dedupeKey: `task-due:${task.id}:${task.dueDate.toISOString()}:${recipientId}`,
+        })),
+      );
+      return true;
+    });
   }
 }

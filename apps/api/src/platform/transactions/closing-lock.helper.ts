@@ -1,11 +1,12 @@
 /** Enforces closing-period write barriers and records blocked attempts. */
 import { ConflictException, Inject, Injectable } from '@nestjs/common';
 import type { Prisma } from '@cueq/database';
-import { ClosingStatus } from '@cueq/database';
+import { ClosingLockSource, ClosingStatus } from '@cueq/database';
 import {
   AUDIT_WRITER_PORT,
   type AuditWriterPort,
 } from '../../application/ports/audit-writer.port.js';
+import { periodCoordinate } from '../../application/time/month-boundaries.js';
 import { PrismaService } from '../../persistence/prisma.service.js';
 import { lockClosingPeriodWritesShared } from './transaction-lock.helper.js';
 
@@ -25,44 +26,27 @@ type ClosingPeriodRangeInput = Pick<
   'organizationUnitId' | 'from' | 'to'
 >;
 
-type ClosingLockedPeriod = {
-  id: string;
-  organizationUnitId: string | null;
-  status: ClosingStatus;
-  periodStart: Date;
-  periodEnd: Date;
-  lockSource: string | null;
-};
+type ClosingLockedPeriod = Prisma.ClosingPeriodGetPayload<object>;
 
-type ClosingBlockedAttemptError = ConflictException & {
-  closingBlockedAttempt?: ClosingBlockedAttemptInput;
-};
+/**
+ * The first review of a month, before anybody has exported it. A month reopened for a correction is
+ * in review too, but changes only through that correction.
+ */
+export const FIRST_REVIEW = {
+  status: ClosingStatus.REVIEW,
+  lockSource: { in: [ClosingLockSource.AUTO_CUTOFF, ClosingLockSource.MANUAL_REVIEW_START] },
+} satisfies Prisma.ClosingPeriodWhereInput;
 
-const CLOSING_RANGE_QUERY_CHUNK_SIZE = 128;
-
-function rangeChunks<T>(items: T[]): T[][] {
-  const chunks: T[][] = [];
-  for (let index = 0; index < items.length; index += CLOSING_RANGE_QUERY_CHUNK_SIZE) {
-    chunks.push(items.slice(index, index + CLOSING_RANGE_QUERY_CHUNK_SIZE));
-  }
-  return chunks;
-}
-
-/** Returns the exact input whose transaction-scoped closing check was denied. */
-export function closingBlockedAttemptFromError(
-  error: unknown,
-): ClosingBlockedAttemptInput | undefined {
-  if (!(error instanceof ConflictException)) return undefined;
-
-  const attempt = (error as ClosingBlockedAttemptError).closingBlockedAttempt;
-  return attempt &&
-    typeof attempt.actorId === 'string' &&
-    typeof attempt.entityId === 'string' &&
-    attempt.from instanceof Date &&
-    attempt.to instanceof Date
-    ? attempt
-    : undefined;
-}
+/** Every other locked state, named one by one: an unknown lock source must stay locked. */
+const LOCKED_AFTER_FIRST_REVIEW = {
+  OR: [
+    { status: { in: [ClosingStatus.CLOSED, ClosingStatus.EXPORTED] } },
+    {
+      status: ClosingStatus.REVIEW,
+      OR: [{ lockSource: null }, { lockSource: ClosingLockSource.HR_CORRECTION }],
+    },
+  ],
+} satisfies Prisma.ClosingPeriodWhereInput;
 
 function closingPeriodLockedConflictResponse(error: unknown): Record<string, unknown> | null {
   if (!(error instanceof ConflictException)) return null;
@@ -91,6 +75,17 @@ export function toCoreClosingStatus(
   }
 
   return status as 'OPEN' | 'REVIEW' | 'EXPORTED';
+}
+
+function lockedPeriodEvidence(period: ClosingLockedPeriod) {
+  return {
+    closingPeriodId: period.id,
+    status: toCoreClosingStatus(period.status),
+    periodStart: period.periodStart.toISOString(),
+    periodEnd: period.periodEnd.toISOString(),
+    lockedAt: period.lockedAt?.toISOString() ?? null,
+    lockSource: period.lockSource ?? null,
+  };
 }
 
 /**
@@ -122,6 +117,8 @@ export class ClosingLockHelper {
       organizationUnitId: string | null;
       from: Date;
       to: Date;
+      /** Only for HR approving leave that was already requested. */
+      allowFirstReview?: boolean;
     },
     tx: Prisma.TransactionClient,
   ): Promise<void> {
@@ -139,7 +136,10 @@ export class ClosingLockHelper {
     }
 
     const lockedPeriod = await tx.closingPeriod.findFirst({
-      where: this.overlappingClosingPeriodWhere(input, true),
+      where: {
+        ...this.overlappingClosingPeriodWhere(input, true),
+        ...(input.allowFirstReview ? { AND: LOCKED_AFTER_FIRST_REVIEW } : {}),
+      },
       orderBy: { periodStart: 'desc' },
     });
 
@@ -158,54 +158,16 @@ export class ClosingLockHelper {
     });
   }
 
-  /**
-   * Checks canonical terminal records with bounded query predicates: first all
-   * periods that must be locked, then their locked state after those locks are held.
-   * The first blocked input is retained on the exception for durable auditing.
-   */
+  /** Rejects the first of several ranges that overlaps a locked period. */
   async assertClosingPeriodsUnlockedForRangesInTransaction(
     inputs: ClosingBlockedAttemptInput[],
     tx: Prisma.TransactionClient,
   ): Promise<void> {
-    if (inputs.length === 0) return;
-
-    const overlappingPeriodIds = new Set<string>();
-    for (const inputChunk of rangeChunks(inputs)) {
-      const overlappingPeriods = await tx.closingPeriod.findMany({
-        where: this.overlappingClosingPeriodsWhere(inputChunk, false),
-        select: { id: true },
-        orderBy: { id: 'asc' },
-      });
-      for (const period of overlappingPeriods) overlappingPeriodIds.add(period.id);
-    }
-
-    for (const periodId of [...overlappingPeriodIds].sort()) {
-      await lockClosingPeriodWritesShared(tx, periodId);
-    }
-
-    const lockedPeriodsById = new Map<string, ClosingLockedPeriod>();
-    for (const inputChunk of rangeChunks(inputs)) {
-      const lockedPeriods = (await tx.closingPeriod.findMany({
-        where: this.overlappingClosingPeriodsWhere(inputChunk, true),
-        orderBy: { periodStart: 'desc' },
-      })) as ClosingLockedPeriod[];
-      for (const period of lockedPeriods) lockedPeriodsById.set(period.id, period);
-    }
-    const lockedPeriods = [...lockedPeriodsById.values()].sort(
-      (left, right) => right.periodStart.getTime() - left.periodStart.getTime(),
-    );
-    const blockedAttempt = inputs.find((input) =>
-      lockedPeriods.some((period) => this.periodOverlapsInput(period, input)),
-    );
-
-    if (!blockedAttempt) return;
-
-    const lockedPeriod = lockedPeriods.find((period) =>
-      this.periodOverlapsInput(period, blockedAttempt),
-    );
+    const lockedPeriods = await this.lockedClosingPeriodsForRangesInTransaction(inputs, tx);
+    const lockedPeriod = inputs.map((input) => lockedPeriods.get(input)).find(Boolean);
     if (!lockedPeriod) return;
 
-    const error = new ConflictException({
+    throw new ConflictException({
       code: 'CLOSING_PERIOD_LOCKED',
       message: 'Requested mutation overlaps with a locked closing period.',
       closingPeriodId: lockedPeriod.id,
@@ -213,9 +175,49 @@ export class ClosingLockHelper {
       periodStart: lockedPeriod.periodStart.toISOString(),
       periodEnd: lockedPeriod.periodEnd.toISOString(),
       lockSource: lockedPeriod.lockSource ?? null,
-    }) as ClosingBlockedAttemptError;
-    error.closingBlockedAttempt = blockedAttempt;
-    throw error;
+    });
+  }
+
+  /**
+   * Names the locked period of every range that overlaps one. All overlapping periods are
+   * share-locked before their state is read, so none can lock while the caller still writes.
+   */
+  async lockedClosingPeriodsForRangesInTransaction<T extends ClosingPeriodRangeInput>(
+    inputs: T[],
+    tx: Prisma.TransactionClient,
+  ): Promise<Map<T, ClosingLockedPeriod>> {
+    const lockedByInput = new Map<T, ClosingLockedPeriod>();
+    if (inputs.length === 0) return lockedByInput;
+
+    const unitIds = new Set(inputs.flatMap((input) => input.organizationUnitId ?? []));
+    const where: Prisma.ClosingPeriodWhereInput = {
+      periodStart: {
+        lte: periodCoordinate(new Date(Math.max(...inputs.map(({ to }) => to.getTime())))),
+      },
+      periodEnd: {
+        gte: periodCoordinate(new Date(Math.min(...inputs.map(({ from }) => from.getTime())))),
+      },
+      OR: [{ organizationUnitId: null }, { organizationUnitId: { in: [...unitIds] } }],
+    };
+    const candidates = await tx.closingPeriod.findMany({ where, orderBy: { id: 'asc' } });
+    for (const period of candidates) {
+      if (inputs.some((input) => this.periodOverlapsInput(period, input))) {
+        await lockClosingPeriodWritesShared(tx, period.id);
+      }
+    }
+
+    const lockedPeriods = await tx.closingPeriod.findMany({
+      where: {
+        ...where,
+        status: { in: [ClosingStatus.REVIEW, ClosingStatus.CLOSED, ClosingStatus.EXPORTED] },
+      },
+      orderBy: { periodStart: 'desc' },
+    });
+    for (const input of inputs) {
+      const lockedPeriod = lockedPeriods.find((period) => this.periodOverlapsInput(period, input));
+      if (lockedPeriod) lockedByInput.set(input, lockedPeriod);
+    }
+    return lockedByInput;
   }
 
   private overlappingClosingPeriodWhere(
@@ -227,8 +229,8 @@ export class ClosingLockHelper {
     lockedOnly: boolean,
   ): Prisma.ClosingPeriodWhereInput {
     return {
-      periodStart: { lte: input.to },
-      periodEnd: { gte: input.from },
+      periodStart: { lte: periodCoordinate(input.to) },
+      periodEnd: { gte: periodCoordinate(input.from) },
       ...(lockedOnly
         ? {
             status: {
@@ -247,22 +249,13 @@ export class ClosingLockHelper {
     };
   }
 
-  private overlappingClosingPeriodsWhere(
-    inputs: ClosingPeriodRangeInput[],
-    lockedOnly: boolean,
-  ): Prisma.ClosingPeriodWhereInput {
-    return {
-      OR: inputs.map((input) => this.overlappingClosingPeriodWhere(input, lockedOnly)),
-    };
-  }
-
   private periodOverlapsInput(
     period: ClosingLockedPeriod,
     input: ClosingPeriodRangeInput,
   ): boolean {
     return (
-      period.periodStart <= input.to &&
-      period.periodEnd >= input.from &&
+      period.periodStart <= periodCoordinate(input.to) &&
+      period.periodEnd >= periodCoordinate(input.from) &&
       (input.organizationUnitId
         ? period.organizationUnitId === input.organizationUnitId ||
           period.organizationUnitId === null
@@ -273,20 +266,33 @@ export class ClosingLockHelper {
   private async appendClosingLockBlockedAudit(
     input: ClosingBlockedAttemptInput,
     after: Prisma.JsonObject,
+    tx?: Prisma.TransactionClient,
   ): Promise<void> {
-    await this.auditHelper.appendAudit({
-      actorId: input.actorId,
-      action: 'CLOSING_LOCK_BLOCKED',
-      entityType: input.entityType,
-      entityId: input.entityId,
-      before: {
-        attemptedAction: input.attemptedAction,
-        from: input.from.toISOString(),
-        to: input.to.toISOString(),
-        organizationUnitId: input.organizationUnitId,
+    await this.auditHelper.appendAudit(
+      {
+        actorId: input.actorId,
+        action: 'CLOSING_LOCK_BLOCKED',
+        entityType: input.entityType,
+        entityId: input.entityId,
+        before: {
+          attemptedAction: input.attemptedAction,
+          from: input.from.toISOString(),
+          to: input.to.toISOString(),
+          organizationUnitId: input.organizationUnitId,
+        },
+        after,
       },
-      after,
-    });
+      tx,
+    );
+  }
+
+  /** Records a denial that the caller reports instead of failing; it commits with the caller. */
+  async auditBlockedAttempt(
+    input: ClosingBlockedAttemptInput,
+    period: ClosingLockedPeriod,
+    tx: Prisma.TransactionClient,
+  ): Promise<void> {
+    await this.appendClosingLockBlockedAudit(input, lockedPeriodEvidence(period), tx);
   }
 
   async assertClosingPeriodUnlockedForRange(input: ClosingBlockedAttemptInput) {
@@ -300,14 +306,7 @@ export class ClosingLockHelper {
       return;
     }
 
-    await this.appendClosingLockBlockedAudit(input, {
-      closingPeriodId: period.id,
-      status: toCoreClosingStatus(period.status),
-      periodStart: period.periodStart.toISOString(),
-      periodEnd: period.periodEnd.toISOString(),
-      lockedAt: period.lockedAt?.toISOString() ?? null,
-      lockSource: period.lockSource ?? null,
-    });
+    await this.appendClosingLockBlockedAudit(input, lockedPeriodEvidence(period));
 
     throw new ConflictException({
       code: 'CLOSING_PERIOD_LOCKED',

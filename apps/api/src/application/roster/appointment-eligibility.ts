@@ -24,14 +24,18 @@ function employmentCovers(appointment: AppointmentEligibilityInput, from: Date, 
   );
 }
 
-/** Accepts adjacent term versions when every instant stays in the requested roster unit. */
+/**
+ * Accepts adjacent term versions when every instant stays in the requested roster unit. Without `to`
+ * only the unit at `from` counts; `employedUntil` then still requires the appointment to last.
+ */
 export function appointmentCoversOrganizationUnit(
   appointment: AppointmentEligibilityInput,
   organizationUnitId: string,
   from: Date,
   to?: Date,
+  employedUntil: Date | undefined = to,
 ) {
-  if (!employmentCovers(appointment, from, to)) return false;
+  if (!employmentCovers(appointment, from, employedUntil)) return false;
   try {
     const selected = resolveEmploymentTermsForInterval(
       appointment.terms.map((term) => ({

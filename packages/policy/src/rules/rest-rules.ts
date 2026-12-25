@@ -5,17 +5,10 @@ import { PolicyRuleMetaSchema } from '../types.js';
 /**
  * Rest period rules (ArbZG §5).
  * - Minimum 11h uninterrupted rest between work days
- * - Special rules for on-call deployments
  */
 export const RestRuleSchema = PolicyRuleMetaSchema.extend({
   type: z.literal('REST_RULE'),
   minRestHours: z.number().positive(),
-  onCallRestReduction: z
-    .object({
-      enabled: z.boolean(),
-      minRestHoursAfterDeployment: z.number().positive(),
-    })
-    .optional(),
 });
 export type RestRule = z.infer<typeof RestRuleSchema>;
 
@@ -31,8 +24,4 @@ export const DEFAULT_REST_RULE: RestRule = {
   createdBy: 'system',
   type: 'REST_RULE',
   minRestHours: 11,
-  onCallRestReduction: {
-    enabled: true,
-    minRestHoursAfterDeployment: 11,
-  },
 };

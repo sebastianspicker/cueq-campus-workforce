@@ -1,0 +1,204 @@
+GET /health  ->  public
+GET /health/ready  ->  HR, ADMIN
+GET /v1/absences  ->  HR, ADMIN
+POST /v1/absences  ->  authenticated
+GET /v1/absences/:id  ->  authenticated
+POST /v1/absences/:id/cancel  ->  authenticated
+GET /v1/absences/:id/planning-conflicts  ->  authenticated
+POST /v1/absences/:id/remove-days  ->  authenticated
+GET /v1/absences/me  ->  authenticated
+GET /v1/audit-entries  ->  HR, ADMIN, DATA_PROTECTION
+POST /v1/bookings  ->  authenticated
+GET /v1/bookings/:id  ->  EMPLOYEE, TEAM_LEAD, SHIFT_PLANNER, HR, ADMIN
+POST /v1/bookings/:id/end  ->  authenticated
+GET /v1/bookings/me  ->  authenticated
+GET /v1/calendar/team  ->  EMPLOYEE, TEAM_LEAD, SHIFT_PLANNER, HR
+GET /v1/closing-periods  ->  TEAM_LEAD, HR, ADMIN
+POST /v1/closing-periods  ->  HR, ADMIN
+GET /v1/closing-periods/:closingPeriodId/export-runs/:runId/artifact  ->  HR, ADMIN, PAYROLL
+GET /v1/closing-periods/:closingPeriodId/export-runs/:runId/csv  ->  HR, ADMIN, PAYROLL
+GET /v1/closing-periods/:id  ->  TEAM_LEAD, HR, ADMIN
+POST /v1/closing-periods/:id/approve  ->  HR, ADMIN
+GET /v1/closing-periods/:id/checklist  ->  TEAM_LEAD, HR, ADMIN
+GET /v1/closing-periods/:id/checklist/:code/findings  ->  TEAM_LEAD, HR, ADMIN
+POST /v1/closing-periods/:id/corrections/absences  ->  HR, ADMIN
+POST /v1/closing-periods/:id/corrections/bookings  ->  HR, ADMIN
+POST /v1/closing-periods/:id/export  ->  HR, ADMIN
+POST /v1/closing-periods/:id/lead-approve  ->  TEAM_LEAD, HR, ADMIN
+GET /v1/closing-periods/:id/people  ->  HR, ADMIN
+GET /v1/closing-periods/:id/people/:personId/records  ->  HR, ADMIN
+POST /v1/closing-periods/:id/post-close-corrections  ->  HR, ADMIN
+POST /v1/closing-periods/:id/prepare-accounts  ->  HR, ADMIN
+POST /v1/closing-periods/:id/reopen  ->  HR, ADMIN
+POST /v1/closing-periods/:id/start-review  ->  HR, ADMIN
+POST /v1/closing-periods/:id/withdraw  ->  HR, ADMIN
+GET /v1/closing-periods/exports  ->  HR, ADMIN, PAYROLL
+GET /v1/dashboard/week  ->  authenticated
+GET /v1/documents  ->  authenticated
+POST /v1/documents  ->  authenticated
+GET /v1/documents/:id  ->  authenticated
+PATCH /v1/documents/:id  ->  authenticated
+GET /v1/documents/:id/versions  ->  authenticated
+POST /v1/documents/:id/versions  ->  authenticated
+POST /v1/documents/:id/versions/:versionId/acknowledgements  ->  authenticated
+GET /v1/documents/:id/versions/:versionId/content  ->  authenticated
+POST /v1/documents/:id/withdraw  ->  authenticated
+GET /v1/documents/retention-due  ->  authenticated
+GET /v1/employment/assignments  ->  authenticated
+POST /v1/employment/assignments  ->  authenticated
+POST /v1/employment/assignments/:id/end-date  ->  authenticated
+POST /v1/employment/assignments/:id/opening-values  ->  authenticated
+GET /v1/employment/assignments/:id/terms  ->  authenticated
+POST /v1/employment/assignments/:id/terms  ->  authenticated
+GET /v1/employment/calendars  ->  authenticated
+POST /v1/employment/calendars  ->  authenticated
+GET /v1/employment/groups  ->  authenticated
+POST /v1/employment/groups  ->  authenticated
+POST /v1/employment/terms/:id/exempt-from-recording  ->  authenticated
+GET /v1/employment/work-time-models  ->  authenticated
+GET /v1/hr/capability-grants  ->  ADMIN
+POST /v1/hr/capability-grants  ->  ADMIN
+POST /v1/hr/capability-grants/:id/revoke  ->  ADMIN
+GET /v1/hr/capability-grants/defaults  ->  ADMIN
+POST /v1/hr/capability-grants/defaults  ->  ADMIN
+POST /v1/hr/capability-grants/defaults/:capability/remove  ->  ADMIN
+POST /v1/hr/import-runs  ->  public
+GET /v1/hr/import-runs/:id  ->  public
+GET /v1/hr/sources  ->  authenticated
+POST /v1/hr/sources  ->  authenticated
+GET /v1/hr/sources/:id/outbound-changes  ->  authenticated
+POST /v1/hr/sources/:id/reconcile  ->  authenticated
+POST /v1/hr/sources/:id/reconcile-csv  ->  authenticated
+GET /v1/hr/sources/:id/records  ->  authenticated
+GET /v1/inbox  ->  authenticated
+POST /v1/inbox/:id/read  ->  authenticated
+GET /v1/inbox/waiting  ->  authenticated
+GET /v1/integrations/events/outbox  ->  HR, ADMIN
+POST /v1/integrations/events/outbox/requeue  ->  ADMIN
+GET /v1/integrations/webhooks/deliveries  ->  HR, ADMIN
+POST /v1/integrations/webhooks/dispatch  ->  ADMIN
+GET /v1/integrations/webhooks/dispatch-jobs/:id  ->  ADMIN
+GET /v1/integrations/webhooks/endpoints  ->  HR, ADMIN
+POST /v1/integrations/webhooks/endpoints  ->  HR, ADMIN
+PATCH /v1/integrations/webhooks/endpoints/:id  ->  ADMIN
+POST /v1/integrations/webhooks/endpoints/:id/rotate-secret  ->  ADMIN
+GET /v1/leave-adjustments  ->  HR, ADMIN
+POST /v1/leave-adjustments  ->  HR, ADMIN
+GET /v1/leave-balance  ->  authenticated
+GET /v1/leave-balance/me  ->  authenticated
+GET /v1/leave-balance/preview  ->  authenticated
+GET /v1/lifecycle/automation  ->  authenticated
+POST /v1/lifecycle/automation  ->  authenticated
+PATCH /v1/lifecycle/automation/:id  ->  authenticated
+GET /v1/lifecycle/groups  ->  authenticated
+POST /v1/lifecycle/groups  ->  authenticated
+PATCH /v1/lifecycle/groups/:id/members  ->  authenticated
+GET /v1/lifecycle/instances  ->  authenticated
+POST /v1/lifecycle/instances  ->  authenticated
+GET /v1/lifecycle/instances/:id  ->  authenticated
+POST /v1/lifecycle/instances/:id/cancel  ->  authenticated
+POST /v1/lifecycle/tasks/:id/complete  ->  authenticated
+GET /v1/lifecycle/tasks/:id/history  ->  authenticated
+GET /v1/lifecycle/tasks/inbox  ->  authenticated
+GET /v1/lifecycle/templates  ->  authenticated
+POST /v1/lifecycle/templates  ->  authenticated
+PATCH /v1/lifecycle/templates/:id  ->  authenticated
+POST /v1/lifecycle/templates/:id/activate  ->  authenticated
+POST /v1/lifecycle/templates/:id/retire  ->  authenticated
+GET /v1/me  ->  authenticated
+GET /v1/oncall/compliance  ->  authenticated
+GET /v1/oncall/deployments  ->  authenticated
+POST /v1/oncall/deployments  ->  EMPLOYEE, TEAM_LEAD, SHIFT_PLANNER, HR, ADMIN
+PATCH /v1/oncall/deployments/:id  ->  EMPLOYEE, TEAM_LEAD, SHIFT_PLANNER, HR, ADMIN
+POST /v1/oncall/deployments/:id/remove  ->  EMPLOYEE, TEAM_LEAD, SHIFT_PLANNER, HR, ADMIN
+GET /v1/oncall/people  ->  TEAM_LEAD, SHIFT_PLANNER, HR, ADMIN
+GET /v1/oncall/rotations  ->  authenticated
+POST /v1/oncall/rotations  ->  TEAM_LEAD, SHIFT_PLANNER, HR, ADMIN
+DELETE /v1/oncall/rotations/:id  ->  TEAM_LEAD, SHIFT_PLANNER, HR, ADMIN
+PATCH /v1/oncall/rotations/:id  ->  TEAM_LEAD, SHIFT_PLANNER, HR, ADMIN
+GET /v1/personnel  ->  authenticated
+GET /v1/personnel/:id  ->  authenticated
+GET /v1/personnel/:id/relationships  ->  authenticated
+GET /v1/personnel/changes  ->  authenticated
+POST /v1/personnel/changes  ->  authenticated
+POST /v1/personnel/changes/:id/review  ->  authenticated
+GET /v1/personnel/me  ->  authenticated
+GET /v1/personnel/organizations  ->  authenticated
+POST /v1/personnel/relationships  ->  authenticated
+POST /v1/personnel/relationships/:id/end  ->  authenticated
+GET /v1/policies  ->  HR, ADMIN
+GET /v1/policies/history  ->  HR, ADMIN
+GET /v1/projects  ->  authenticated
+POST /v1/projects  ->  authenticated
+GET /v1/projects/:id  ->  authenticated
+PATCH /v1/projects/:id  ->  authenticated
+POST /v1/projects/:id/archive  ->  authenticated
+GET /v1/projects/:id/memberships  ->  authenticated
+POST /v1/projects/:id/memberships  ->  authenticated
+POST /v1/projects/:id/memberships/:membershipId/end  ->  authenticated
+GET /v1/projects/:id/report  ->  authenticated
+GET /v1/projects/:id/report.csv  ->  authenticated
+POST /v1/projects/:id/unarchive  ->  authenticated
+GET /v1/projects/time/allocations  ->  authenticated
+POST /v1/projects/time/allocations  ->  authenticated
+POST /v1/projects/time/allocations/:allocationId/release  ->  authenticated
+GET /v1/projects/time/unallocated  ->  authenticated
+GET /v1/reports/audit-summary  ->  HR, ADMIN, DATA_PROTECTION, WORKS_COUNCIL
+GET /v1/reports/closing-completion  ->  TEAM_LEAD, HR, ADMIN, DATA_PROTECTION, WORKS_COUNCIL
+GET /v1/reports/compliance-summary  ->  HR, ADMIN, DATA_PROTECTION, WORKS_COUNCIL
+GET /v1/reports/custom/options  ->  TEAM_LEAD, HR, ADMIN, DATA_PROTECTION, WORKS_COUNCIL
+GET /v1/reports/custom/preview  ->  TEAM_LEAD, HR, ADMIN, DATA_PROTECTION, WORKS_COUNCIL
+GET /v1/reports/oe-overtime  ->  HR, ADMIN
+GET /v1/reports/team-absence  ->  TEAM_LEAD, HR, ADMIN, DATA_PROTECTION, WORKS_COUNCIL
+GET /v1/rosters  ->  TEAM_LEAD, SHIFT_PLANNER, HR, ADMIN
+POST /v1/rosters  ->  SHIFT_PLANNER, HR, ADMIN
+DELETE /v1/rosters/:id  ->  SHIFT_PLANNER, HR, ADMIN
+GET /v1/rosters/:id  ->  TEAM_LEAD, SHIFT_PLANNER, HR, ADMIN
+GET /v1/rosters/:id/members/:personId/assignments  ->  TEAM_LEAD, SHIFT_PLANNER, HR, ADMIN
+GET /v1/rosters/:id/plan-vs-actual  ->  TEAM_LEAD, SHIFT_PLANNER, HR, ADMIN
+POST /v1/rosters/:id/publish  ->  SHIFT_PLANNER, HR, ADMIN
+POST /v1/rosters/:id/shifts  ->  SHIFT_PLANNER, HR, ADMIN
+DELETE /v1/rosters/:id/shifts/:shiftId  ->  SHIFT_PLANNER, HR, ADMIN
+PATCH /v1/rosters/:id/shifts/:shiftId  ->  SHIFT_PLANNER, HR, ADMIN
+POST /v1/rosters/:id/shifts/:shiftId/assignments  ->  SHIFT_PLANNER, HR, ADMIN
+DELETE /v1/rosters/:id/shifts/:shiftId/assignments/:assignmentId  ->  SHIFT_PLANNER, HR, ADMIN
+GET /v1/rosters/current  ->  EMPLOYEE, TEAM_LEAD, SHIFT_PLANNER, HR, ADMIN
+GET /v1/rosters/mine  ->  EMPLOYEE, TEAM_LEAD, SHIFT_PLANNER, HR, ADMIN
+GET /v1/session/assignments  ->  authenticated
+POST /v1/terminal/batches  ->  public
+POST /v1/terminal/batches/file  ->  public
+GET /v1/terminal/devices  ->  HR, ADMIN
+POST /v1/terminal/devices  ->  ADMIN
+PATCH /v1/terminal/devices/:id  ->  ADMIN
+GET /v1/terminal/health  ->  public
+POST /v1/terminal/heartbeats  ->  public
+POST /v1/terminal/sync/batches  ->  HR, ADMIN
+GET /v1/terminal/sync/batches/:id  ->  HR, ADMIN
+POST /v1/terminal/sync/batches/file  ->  HR, ADMIN
+GET /v1/time-accounts  ->  authenticated
+POST /v1/time-accounts/:id/discard  ->  HR, ADMIN
+POST /v1/time-accounts/:id/split  ->  HR, ADMIN
+POST /v1/time-engine/evaluate  ->  TEAM_LEAD, SHIFT_PLANNER, HR, ADMIN
+GET /v1/time-thresholds  ->  HR, ADMIN
+PUT /v1/time-thresholds  ->  HR, ADMIN
+GET /v1/time-types  ->  authenticated
+POST /v1/time-types  ->  HR, ADMIN
+PATCH /v1/time-types/:id  ->  HR, ADMIN
+GET /v1/workflows/:id  ->  authenticated
+POST /v1/workflows/:id/decision  ->  authenticated
+POST /v1/workflows/booking-corrections  ->  authenticated
+GET /v1/workflows/delegations  ->  HR, ADMIN, TEAM_LEAD, SHIFT_PLANNER
+POST /v1/workflows/delegations  ->  HR, ADMIN, TEAM_LEAD, SHIFT_PLANNER
+DELETE /v1/workflows/delegations/:id  ->  HR, ADMIN, TEAM_LEAD, SHIFT_PLANNER
+PATCH /v1/workflows/delegations/:id  ->  HR, ADMIN, TEAM_LEAD, SHIFT_PLANNER
+GET /v1/workflows/delegations/candidates  ->  HR, ADMIN, TEAM_LEAD, SHIFT_PLANNER
+GET /v1/workflows/inbox  ->  authenticated
+POST /v1/workflows/missing-bookings  ->  authenticated
+POST /v1/workflows/overtime-approvals  ->  authenticated
+GET /v1/workflows/policies  ->  HR, ADMIN
+GET /v1/workflows/policies/:type  ->  HR, ADMIN
+PUT /v1/workflows/policies/:type  ->  HR, ADMIN
+GET /v1/workflows/policies/:type/history  ->  HR, ADMIN
+POST /v1/workflows/shift-swaps  ->  authenticated
+POST /v1/workflows/shift-swaps/:id/consent  ->  authenticated
+GET /v1/workflows/shift-swaps/consents  ->  authenticated

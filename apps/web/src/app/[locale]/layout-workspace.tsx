@@ -14,15 +14,9 @@ interface LocaleLayoutProps {
   params: Promise<{ locale: string }>;
 }
 
-const localizedMetadata: Record<Locale, { title: string; description: string }> = {
-  de: {
-    title: 'cueq: Zeiterfassung, Abwesenheit und Dienstplanung',
-    description: 'Zeiterfassung, Abwesenheit und Dienstplanung für Hochschulen',
-  },
-  en: {
-    title: 'cueq: Time tracking, absence, and roster planning',
-    description: 'Time tracking, absence, and roster planning for universities',
-  },
+const descriptions: Record<Locale, string> = {
+  de: 'Zeiterfassung, Abwesenheit und Dienstplanung für Hochschulen',
+  en: 'Time tracking, absence, and roster planning for universities',
 };
 
 export async function generateMetadata({
@@ -32,8 +26,8 @@ export async function generateMetadata({
   const locale = locales.includes(rawLocale as Locale) ? (rawLocale as Locale) : 'de';
   return {
     applicationName: 'cueq',
-    title: localizedMetadata[locale].title,
-    description: localizedMetadata[locale].description,
+    // Each page sets its own title with <PageTitle>.
+    description: descriptions[locale],
     icons: { icon: '/icon.svg' },
   };
 }

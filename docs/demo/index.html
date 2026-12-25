@@ -1,302 +1,161 @@
 <!doctype html>
-<html lang="de" data-theme="light">
+<html lang="de">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       name="description"
-      content="cueq ausprobieren: Arbeitszeit buchen, Buchungen korrigieren und Anträge prüfen. Alle Daten sind frei erfunden."
+      content="cueq ausprobieren: Arbeitszeit buchen, Buchungen korrigieren und Anträge entscheiden. Alle Daten sind erfunden."
     />
-    <title>cueq · Interaktive Demo</title>
+    <title>cueq, Vorführung</title>
     <link rel="icon" href="./icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="./app.css" />
     <link rel="stylesheet" href="./demo.css" />
     <script src="./demo.js" defer></script>
   </head>
   <body>
-    <a class="cq-skip-link" href="#demo-main">Zum Inhalt springen</a>
+    <a class="cq-skip-link" href="#main-content">Zum Inhalt springen</a>
+    <p class="demo-note" data-demo-boundary>
+      <span>Vorführung mit erfundenen Daten. Nichts wird gespeichert oder gesendet.</span>
+      <a href="https://github.com/sebastianspicker/cueq-campus-workforce">Quellcode</a>
+      <button type="button" class="cq-btn-link" data-demo-theme>Dunkel anzeigen</button>
+      <button type="button" class="cq-btn-link" data-demo-reset>Von vorn beginnen</button>
+    </p>
 
-    <div class="demo-app">
-      <div class="demo-scrim" data-demo-scrim hidden></div>
-      <aside id="demo-sidebar" class="demo-sidebar" data-demo-sidebar aria-label="Hauptnavigation">
-        <div class="demo-brand-row">
-          <a class="demo-brand" href="#heute" aria-label="cueq Demo Startseite">
-            <svg aria-hidden="true" viewBox="0 0 64 64">
-              <path
-                d="M27 13h-6C10 13 6 21 6 32s4 19 15 19h6M37 13h6c11 0 15 8 15 19s-4 19-15 19h-6M22 51l5 6M42 51l-5 6"
-              />
-            </svg>
-            <span><strong>cueq</strong><small>Arbeitszeit · Demo</small></span>
-          </a>
-          <button class="demo-icon-button demo-close-nav" type="button" data-demo-close-nav>
-            <span aria-hidden="true">×</span><span class="cq-sr-only">Navigation schließen</span>
-          </button>
-        </div>
+    <header class="cq-top">
+      <a class="cq-brand-mark" aria-label="cueq, zur eigenen Woche" href="#woche">
+        <svg viewBox="0 0 196 74" aria-hidden="true" focusable="false">
+          <path d="M35.4 18A18 18 0 1 0 35.4 42" />
+          <path d="M52 8V30A18 18 0 0 0 88 30V8" />
+          <path d="M102.5 30H138A18 18 0 1 0 133 42.5" />
+          <circle cx="172" cy="30" r="18" />
+          <path class="cq-brand-stem" d="M190 7.5V72" />
+        </svg>
+      </a>
+      <nav class="cq-areas demo-areas" aria-label="cueq">
+        <a href="#woche" data-area="woche buchungen">Meine Zeit</a>
+        <a href="#antraege" data-area="antraege">Anträge <b class="cq-count" data-count></b></a>
+      </nav>
+      <div class="cq-top-tools"><span class="cq-account-name demo-person">Lea Leitung</span></div>
+    </header>
+    <nav class="cq-pages" aria-label="Meine Zeit" data-pages>
+      <a href="#woche" data-demo-view="woche">Woche</a>
+      <a href="#buchungen" data-demo-view="buchungen">Buchungen</a>
+    </nav>
 
-        <p class="demo-boundary" data-demo-boundary="synthetic-local-data">
-          <span aria-hidden="true">◇</span>
-          <span><strong>Demo-Daten</strong><small>Frei erfunden · ohne Anmeldung</small></span>
-        </p>
-
-        <nav class="demo-nav" aria-label="Arbeitsbereiche">
-          <p>Persönlich</p>
-          <button type="button" data-demo-view="heute" aria-current="page">
-            <span aria-hidden="true">◷</span><span>Heute</span><kbd>1</kbd>
-          </button>
-          <button type="button" data-demo-view="buchungen">
-            <span aria-hidden="true">≡</span><span>Buchungen</span><kbd>2</kbd>
-          </button>
-          <p>Team</p>
-          <button type="button" data-demo-view="genehmigungen">
-            <span aria-hidden="true">✓</span><span>Genehmigungen</span
-            ><span class="demo-nav-count" data-approval-count>3</span>
-          </button>
-        </nav>
-
-        <div class="demo-sidebar-footer">
-          <div class="demo-profile">
-            <span class="demo-avatar" aria-hidden="true">MK</span>
-            <span><strong>Dr. Miriam König</strong><small>Teamleitung · Verwaltung</small></span>
+    <main id="main-content" class="cq-main" tabindex="-1">
+      <div class="cq-week" data-view="woche">
+        <header class="cq-page-header">
+          <div>
+            <h1 tabindex="-1">Woche 11</h1>
+            <p>9.–15. März 2026</p>
           </div>
-          <button type="button" class="demo-reset" data-demo-reset>Demo zurücksetzen</button>
-          <a href="https://github.com/sebastianspicker/cueq-campus-workforce"
-            >Quellcode &amp; Anleitung ↗</a
-          >
-        </div>
-      </aside>
-
-      <main id="demo-main" class="demo-main">
-        <header class="demo-topbar">
-          <button
-            class="demo-icon-button demo-menu-button"
-            type="button"
-            aria-controls="demo-sidebar"
-            aria-expanded="false"
-            data-demo-open-nav
-          >
-            <span aria-hidden="true">☰</span><span class="cq-sr-only">Navigation öffnen</span>
-          </button>
-          <div class="demo-breadcrumb">
-            <span>cueq</span><span aria-hidden="true">/</span><strong data-view-label>Heute</strong>
-          </div>
-          <div class="demo-topbar-actions">
-            <button
-              class="demo-command-button"
-              type="button"
-              aria-label="Gehe zu …"
-              data-demo-command="open"
-            >
-              <span aria-hidden="true">⌕</span><span>Gehe zu …</span><kbd>⌘ K</kbd>
-            </button>
-            <button
-              class="demo-icon-button"
-              type="button"
-              data-demo-theme="toggle"
-              aria-pressed="false"
-            >
-              <span aria-hidden="true" data-theme-icon>☾</span
-              ><span class="cq-sr-only">Farbschema wechseln</span>
-            </button>
+          <div class="cq-week-punch">
+            <p data-punch-state></p>
+            <button type="button" class="cq-btn-punch" data-punch></button>
           </div>
         </header>
-
-        <div class="demo-content">
-          <p class="demo-intro">
-            Probieren Sie eine Buchung oder Genehmigung aus. Änderungen bleiben bis zum Neuladen in
-            diesem Tab.
-          </p>
-          <noscript><p>Bitte JavaScript aktivieren, um die Demo zu bedienen.</p></noscript>
-          <section class="demo-view" data-demo-panel="heute" aria-labelledby="today-title">
-            <div class="demo-page-heading">
-              <div>
-                <p class="demo-eyebrow">Montag · 31. August 2026</p>
-                <h1 tabindex="-1" id="today-title">Hallo, Miriam.</h1>
-                <p>Ihr Arbeitstag und die nächsten Aufgaben im Überblick.</p>
-              </div>
-              <button class="demo-primary-action" type="button" data-clock-action>
-                <span aria-hidden="true">■</span><span data-clock-label>Gehen buchen</span
-                ><strong data-clock-time>16:42</strong>
-              </button>
-            </div>
-
-            <section class="demo-ledger" aria-labelledby="ledger-title">
-              <div class="demo-section-heading">
-                <div>
-                  <p class="demo-eyebrow">Tagesjournal</p>
-                  <h2 id="ledger-title">Montag, 31. August</h2>
-                </div>
-                <p><strong data-worked-time>08:07</strong><span>von 08:00 Std.</span></p>
-              </div>
-              <div class="demo-timeline" aria-label="Arbeitszeit von 08:07 bis 16:42 Uhr">
-                <div class="demo-time-scale" aria-hidden="true">
-                  <span style="--position: 0%">06</span><span style="--position: 25%">09</span
-                  ><span style="--position: 50%">12</span><span style="--position: 75%">15</span
-                  ><span style="--position: 100%">18</span>
-                </div>
-                <div class="demo-track">
-                  <span class="demo-work-segment first"></span>
-                  <span class="demo-pause-segment"></span>
-                  <span class="demo-work-segment second" data-live-segment></span>
-                  <span class="demo-now-marker" data-now-marker><i></i><em>Jetzt · 16:42</em></span>
-                </div>
-                <div class="demo-ledger-events">
-                  <span><i class="ok"></i><strong>08:07</strong> Kommen · Campus</span>
-                  <span><i class="pause"></i><strong>12:14–12:42</strong> Pause</span>
-                  <span data-live-event
-                    ><i class="live"></i><strong>12:42</strong> Kommen · laufend</span
-                  >
-                </div>
-              </div>
-            </section>
-
-            <section class="demo-balance-register" aria-label="Zeitkonten">
-              <article>
-                <p>Heute</p>
-                <strong data-today-balance>+ 00:07</strong><span>zum Tagessoll</span>
-              </article>
-              <article>
-                <p>Gleitzeit</p>
-                <strong>+ 12:48</strong><span>Stand 31.08.</span>
-              </article>
-              <article>
-                <p>Urlaub</p>
-                <strong>18,0 T.</strong><span>noch verfügbar</span>
-              </article>
-              <article>
-                <p>Monat</p>
-                <strong>152:32</strong><span>von 160:00 Std.</span>
-              </article>
-            </section>
-
-            <section class="demo-task-register" aria-labelledby="tasks-title">
-              <div class="demo-section-heading compact">
-                <div>
-                  <p class="demo-eyebrow">Aufgaben</p>
-                  <h2 id="tasks-title">Was Aufmerksamkeit braucht</h2>
-                </div>
-                <span>2 Hinweise</span>
-              </div>
-              <button type="button" data-demo-view="genehmigungen">
-                <span class="demo-task-shape warn">!</span
-                ><span
-                  ><strong>Anträge prüfen</strong
-                  ><small><span data-approval-count>3</span> offene Anträge</small></span
-                ><b>Öffnen →</b>
-              </button>
-              <button type="button" data-demo-view="buchungen">
-                <span class="demo-task-shape">◇</span
-                ><span
-                  ><strong>Buchung vervollständigen</strong
-                  ><small>Freitag, 28. August · Gehen fehlt</small></span
-                ><b>Öffnen →</b>
-              </button>
-            </section>
+        <div class="cq-timetable" style="--cq-hour: 7.142857%">
+          <div class="cq-timetable-axis" aria-hidden="true" data-axis></div>
+          <ol data-week></ol>
+        </div>
+        <div class="cq-day-view">
+          <div class="cq-day-strip" role="group" aria-label="Tag wählen" data-strip></div>
+          <h2 data-day-title></h2>
+          <div class="cq-day-lane" data-day></div>
+        </div>
+        <div class="cq-week-foot">
+          <section>
+            <h2>Konten</h2>
+            <table class="cq-account-table">
+              <tbody>
+                <tr>
+                  <th scope="row">Zeitkonto<small>abgerechnet bis 28. Februar 2026</small></th>
+                  <td>+6:20</td>
+                </tr>
+                <tr>
+                  <th scope="row">Urlaub 2026<small>noch frei, Anspruch 30 Tage</small></th>
+                  <td>21 Tage</td>
+                </tr>
+              </tbody>
+            </table>
           </section>
+          <section>
+            <h2>Offen</h2>
+            <p data-open-text></p>
+          </section>
+        </div>
+      </div>
 
-          <section
-            class="demo-view"
-            data-demo-panel="buchungen"
-            aria-labelledby="bookings-title"
-            hidden
-          >
-            <div class="demo-page-heading simple">
-              <div>
-                <p class="demo-eyebrow">Persönliches Journal</p>
-                <h1 tabindex="-1" id="bookings-title">Buchungen</h1>
-                <p>Nachvollziehbare Arbeitszeitaufzeichnungen für August 2026.</p>
-              </div>
-              <button class="demo-primary-action compact" type="button" data-add-booking>
-                + Buchung ergänzen
-              </button>
+      <div data-view="buchungen" hidden>
+        <header class="cq-page-header">
+          <div>
+            <h1 tabindex="-1">Buchungen</h1>
+            <p>Gebuchte Zeiten ansehen und Korrekturen beantragen.</p>
+          </div>
+        </header>
+        <div class="cq-page-content">
+          <div class="cq-status-stack"><div role="status" data-booking-status></div></div>
+          <form class="cq-detail" data-correction hidden>
+            <h2 tabindex="-1" data-correction-title></h2>
+            <div class="cq-grid-3">
+              <label class="cq-form-field"
+                ><span class="cq-form-label">Von</span><input type="time" name="from" required
+              /></label>
+              <label class="cq-form-field"
+                ><span class="cq-form-label">Bis</span><input type="time" name="to" required
+              /></label>
+              <label class="cq-form-field"
+                ><span class="cq-form-label">Begründung</span
+                ><input name="reason" required minlength="10" maxlength="200" /><span
+                  class="cq-form-hint"
+                  >Mindestens 10 Zeichen.</span
+                ></label
+              >
             </div>
-            <div class="demo-table-wrap">
-              <table class="demo-table">
-                <caption class="cq-sr-only">
-                  Buchungsregister August 2026
-                </caption>
+            <div class="cq-inline-actions">
+              <button type="submit">Korrektur beantragen</button>
+              <button type="button" class="cq-btn-secondary" data-cancel>Abbrechen</button>
+            </div>
+          </form>
+          <section aria-labelledby="bookings-title">
+            <h2 id="bookings-title">Gebuchte Zeiten</h2>
+            <div class="cq-table-scroll">
+              <table class="cq-data-table">
                 <thead>
                   <tr>
-                    <th>Datum</th>
-                    <th>Typ</th>
-                    <th>Zeit</th>
-                    <th>Quelle</th>
-                    <th>Status</th>
-                    <th><span class="cq-sr-only">Aktion</span></th>
+                    <th scope="col">Tag</th>
+                    <th scope="col">Zeit</th>
+                    <th scope="col" class="cq-num">Stunden</th>
+                    <th scope="col"><span class="cq-sr-only">Aktion</span></th>
                   </tr>
                 </thead>
-                <tbody data-bookings-body></tbody>
+                <tbody data-bookings></tbody>
               </table>
-            </div>
-            <p class="demo-register-note">
-              <span aria-hidden="true">↳</span> Änderungen werden im Produkt als Korrekturantrag
-              protokolliert. Diese Demo verändert ausschließlich ihren lokalen Beispieldatensatz.
-            </p>
-          </section>
-
-          <section
-            class="demo-view"
-            data-demo-panel="genehmigungen"
-            aria-labelledby="approvals-title"
-            hidden
-          >
-            <div class="demo-page-heading simple">
-              <div>
-                <p class="demo-eyebrow">Team · Eingang</p>
-                <h1 tabindex="-1" id="approvals-title">Genehmigungen</h1>
-                <p>Anträge mit Zeitraum, Frist und Begründung prüfen.</p>
-              </div>
-              <p class="demo-shortcuts">
-                <kbd>j</kbd><kbd>k</kbd> auswählen · <kbd>a</kbd> genehmigen · <kbd>x</kbd> ablehnen
-              </p>
-            </div>
-            <div class="demo-inbox-layout">
-              <div class="demo-inbox" role="listbox" aria-label="Anträge" data-approval-list></div>
-              <article
-                class="demo-approval-detail"
-                data-approval-detail
-                aria-live="polite"
-              ></article>
             </div>
           </section>
         </div>
-      </main>
-    </div>
+      </div>
 
-    <dialog class="demo-command-dialog" data-command-dialog aria-labelledby="command-title">
-      <form method="dialog" class="demo-command-shell">
-        <label for="command-search"
-          ><span aria-hidden="true">⌕</span
-          ><span id="command-title" class="cq-sr-only">Navigation durchsuchen</span></label
-        >
-        <input
-          id="command-search"
-          type="search"
-          autocomplete="off"
-          placeholder="Navigation durchsuchen …"
-          data-command-search
-          role="combobox"
-          aria-expanded="true"
-          aria-controls="command-results"
-          aria-autocomplete="list"
-        />
-        <button class="demo-icon-button" value="cancel" aria-label="Schließen">×</button>
-        <div
-          id="command-results"
-          class="demo-command-results"
-          role="listbox"
-          aria-label="Ziele"
-          data-command-results
-        ></div>
-        <p class="demo-command-empty" role="status" data-command-empty hidden>
-          Keine passenden Ziele.
-        </p>
-        <footer>
-          <span><kbd>↑</kbd><kbd>↓</kbd> wählen</span><span><kbd>↵</kbd> öffnen</span
-          ><span><kbd>esc</kbd> schließen</span>
-        </footer>
-      </form>
-    </dialog>
-
-    <div class="demo-toast" role="status" aria-live="polite" data-demo-toast hidden></div>
+      <div data-view="antraege" hidden>
+        <header class="cq-page-header">
+          <div><h1 tabindex="-1">Anträge</h1></div>
+        </header>
+        <div class="cq-page-content">
+          <div class="cq-tabs" role="group" aria-label="Listen">
+            <button type="button" aria-pressed="true" data-list="waiting">Wartet auf mich</button>
+            <button type="button" aria-pressed="false" data-list="mine">Meine Anträge</button>
+          </div>
+          <div class="cq-status-stack"><div role="status" data-request-status></div></div>
+          <div class="cq-split" data-split>
+            <section aria-label="Liste">
+              <p data-no-requests hidden>Zurzeit wartet kein Antrag auf Ihre Entscheidung.</p>
+              <ul class="cq-request-list" data-requests></ul>
+            </section>
+            <section aria-label="Antrag" data-request></section>
+          </div>
+        </div>
+      </div>
+    </main>
   </body>
 </html>

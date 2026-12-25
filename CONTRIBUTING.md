@@ -39,12 +39,12 @@ changes, run `make docs-check` and Prettier on the edited files.
 
 Other checks depend on the change:
 
-| Change                                     | Checks                                                                                       |
-| ------------------------------------------ | -------------------------------------------------------------------------------------------- |
-| API, Zod, JSON Schema, or Prisma contracts | `make generate`, `make schemas`, `make openapi-check`; review generated files and migrations |
-| Database or API behavior                   | `make check` against a disposable PostgreSQL database                                        |
-| Build or packaging                         | `make build`                                                                                 |
-| Browser behavior                           | Exercise the changed flow in the browser, including relevant error and permission states     |
+| Change                                     | Checks                                                                                                  |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| API, Zod, JSON Schema, or Prisma contracts | `make generate`, `make schemas`, `make openapi-check`; review generated files and migrations            |
+| Database or API behavior                   | `make check` against a disposable PostgreSQL database; it applies migrations but runs no database tests |
+| Build or packaging                         | `make build`                                                                                            |
+| Browser behavior                           | Exercise the changed flow in the browser, including relevant error and permission states                |
 
 Add tests for changed behavior, including invalid input and access restrictions
 where relevant. [Testing](docs/TESTING.md) explains the suites and their

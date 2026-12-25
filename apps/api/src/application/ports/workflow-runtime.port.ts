@@ -10,7 +10,12 @@ export interface WorkflowAssignmentRequest {
   type: WorkflowType;
   requesterId: string;
   requesterOrganizationUnitId: string;
+  /** The supervisor named for the appointment at the time in question. */
   preferredApproverId?: string;
+  /** Who the request is about besides the requester; none of them may decide it. */
+  subjectPersonIds?: string[];
+  /** Only HR may approve, whoever supervises the requester. */
+  hrOnly?: boolean;
   requestedAt?: Date;
 }
 

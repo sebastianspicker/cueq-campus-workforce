@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type {
   AbsenceWorkflowEffectsPort,
   AttendanceWorkflowEffectsPort,
+  ClosingWorkflowEffectsPort,
   SchedulingWorkflowEffectsPort,
   WorkflowEffectInput,
 } from '../../application/ports/workflow-side-effects.port.js';
@@ -28,11 +29,13 @@ describe('WorkflowSideEffectsHelper', () => {
       applyWorkflowEffect: vi.fn().mockResolvedValue(undefined),
       validateWorkflowPreApproval: vi.fn().mockResolvedValue(undefined),
     };
+    const closing = { applyWorkflowEffect: vi.fn().mockResolvedValue(undefined) };
     const tx = {};
     const helper = new WorkflowSideEffectsHelper(
       absence as AbsenceWorkflowEffectsPort,
       attendance as AttendanceWorkflowEffectsPort,
       scheduling as SchedulingWorkflowEffectsPort,
+      closing as ClosingWorkflowEffectsPort,
     );
 
     await helper.applyDecisionSideEffects(
@@ -52,6 +55,7 @@ describe('WorkflowSideEffectsHelper', () => {
     expect(absence.applyWorkflowEffect).toHaveBeenCalledWith(expectedInput);
     expect(attendance.applyWorkflowEffect).toHaveBeenCalledWith(expectedInput);
     expect(scheduling.applyWorkflowEffect).toHaveBeenCalledWith(expectedInput);
+    expect(closing.applyWorkflowEffect).toHaveBeenCalledWith(expectedInput);
   });
 
   it('runs only pre-approval ports after loading the workflow in the supplied transaction', async () => {
@@ -69,6 +73,7 @@ describe('WorkflowSideEffectsHelper', () => {
       absence as AbsenceWorkflowEffectsPort,
       attendance as AttendanceWorkflowEffectsPort,
       scheduling as SchedulingWorkflowEffectsPort,
+      {} as ClosingWorkflowEffectsPort,
     );
 
     await helper.validatePreApproval(decision.id, tx as never);

@@ -3,18 +3,24 @@ import { resolveAuthenticatedPerson } from '../../platform/auth/resolve-authenti
 import { cursorPage, cursorWhere } from '../../persistence/queries/cursor-page.js';
 /** Exposes authorized, filtered reads of immutable audit entries. */
 import { Controller, Get, Inject, Query } from '@nestjs/common';
-import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Role } from '@cueq/database';
 import {
   AuditEntriesQuerySchema,
   type AuditEntriesQuery,
   type AuditEntriesResult,
+  AuditEntriesResultSchema,
 } from '@cueq/contracts';
 import type { AuthenticatedIdentity } from '../../platform/auth/auth.types.js';
 import { CurrentUser } from '../../platform/auth/decorators/current-user.decorator.js';
 import { Roles } from '../../platform/auth/decorators/roles.decorator.js';
-import { ZodValidationPipe } from '../../platform/http/validation/zod-validation.pipe.js';
+import {
+  parseRequest,
+  ZodValidationPipe,
+} from '../../platform/http/validation/zod-validation.pipe.js';
 import { PrismaService } from '../../persistence/prisma.service.js';
+import { toAuditEntryItem } from './audit-entry.mapper.js';
+import { ApiContract } from '../../platform/http/api-contract.decorator.js';
 
 /** Read-only audit-trail boundary; access filtering protects employment-data visibility. */
 @ApiTags('audit')
@@ -43,6 +49,7 @@ export class AuditController {
     };
   }
 
+  @ApiContract({ query: AuditEntriesQuerySchema, response: AuditEntriesResultSchema })
   @Get()
   @Roles(Role.HR, Role.ADMIN, Role.DATA_PROTECTION)
   @ApiOperation({
@@ -51,45 +58,11 @@ export class AuditController {
       'Returns a paginated, filterable list of audit entries. ' +
       'Access is restricted to HR, ADMIN, and DATA_PROTECTION roles.',
   })
-  @ApiOkResponse({ description: 'Paginated audit entries matching the given filters' })
-  @ApiQuery({
-    name: 'from',
-    required: false,
-    type: String,
-    description: 'ISO 8601 start timestamp',
-  })
-  @ApiQuery({ name: 'to', required: false, type: String, description: 'ISO 8601 end timestamp' })
-  @ApiQuery({
-    name: 'action',
-    required: false,
-    type: String,
-    description: 'Exact action string, e.g. BOOKING_CREATED',
-  })
-  @ApiQuery({
-    name: 'entityType',
-    required: false,
-    type: String,
-    description: 'Entity type, e.g. Booking',
-  })
-  @ApiQuery({ name: 'actorId', required: false, type: String, description: 'Actor person ID' })
-  @ApiQuery({ name: 'entityId', required: false, type: String, description: 'Entity ID' })
-  @ApiQuery({
-    name: 'cursor',
-    required: false,
-    type: String,
-    description: 'Continuation cursor from the previous response',
-  })
-  @ApiQuery({
-    name: 'limit',
-    required: false,
-    type: Number,
-    description: 'Page size 1–100 (default: 50)',
-  })
   async listAuditEntries(
     @CurrentUser() user: AuthenticatedIdentity,
     @Query(new ZodValidationPipe(AuditEntriesQuerySchema)) query: unknown,
   ): Promise<AuditEntriesResult> {
-    const parsed = AuditEntriesQuerySchema.parse(query);
+    const parsed = parseRequest(AuditEntriesQuerySchema, query);
     const where = {
       ...this.buildDateWindowFilter(parsed),
       ...this.buildExactFilters(parsed),
@@ -109,14 +82,22 @@ export class AuditController {
         entityType: true,
         entityId: true,
         reason: true,
+        automatic: true,
+        before: true,
+        after: true,
       },
     });
+    const people = await this.prisma.person.findMany({
+      where: { id: { in: [...new Set(rows.map((row) => row.actorId))] } },
+      select: { id: true, firstName: true, lastName: true },
+    });
+    const names = new Map(people.map((row) => [row.id, `${row.firstName} ${row.lastName}`]));
     return cursorPage(
       rows,
       parsed.limit,
       'timestamp',
       (row) => row.timestamp,
-      (entry) => ({ ...entry, timestamp: entry.timestamp.toISOString() }),
+      (entry) => toAuditEntryItem(entry, names),
     );
   }
 }

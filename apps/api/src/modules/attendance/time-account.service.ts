@@ -7,22 +7,23 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import {
-  AbsenceStatus,
-  ClosingStatus,
-  Role,
-  TimeTypeCategory,
-  WorkflowStatus,
-  WorkflowType,
-} from '@cueq/database';
+import { AbsenceStatus, ClosingStatus, Role } from '@cueq/database';
 import type { Prisma } from '@cueq/database';
-import { SplitTimeAccountSchema, TimeAccountQuerySchema } from '@cueq/contracts';
+import {
+  DiscardTimeAccountSchema,
+  SplitTimeAccountSchema,
+  TimeAccountQuerySchema,
+} from '@cueq/contracts';
 import type {
+  ClosingAccount,
+  ClosingPlanReview,
   MissingTimeAccount,
+  OutsidePlanAccount,
   TimeAccountClosingPeriod,
   TimeAccountReadClient,
   TimeAccountsPort,
 } from '../../application/ports/time-accounts.port.js';
+import { boundaryInstant } from '../../application/time/month-boundaries.js';
 import { cursorPage, cursorWhere } from '../../persistence/queries/cursor-page.js';
 import { PrismaService } from '../../persistence/prisma.service.js';
 import type { AuthenticatedIdentity } from '../../platform/auth/auth.types.js';
@@ -35,11 +36,13 @@ import {
 } from '../../platform/transactions/transaction-lock.helper.js';
 import { parseRequest } from '../../platform/http/validation/zod-validation.pipe.js';
 import { AuditHelper } from '../audit/public.js';
-import { AssignmentHelper, PersonHelper, TIME_TRACKED_ROLES } from '../people/public.js';
-import { roundToTwo } from '@cueq/domain';
+import { AssignmentHelper, PersonHelper } from '../people/public.js';
+import { accountsWithOpenOvertime, approvedOvertime } from './approved-overtime.js';
+import { roundToTwo, WORKING_TIME_CATEGORIES } from '@cueq/domain';
 import {
   actualHoursForInterval,
   inclusivePeriodEndToExclusive,
+  targetHoursForDay,
   targetHoursForInterval,
 } from './time-account-calculation.helper.js';
 
@@ -81,19 +84,41 @@ function reconciliationRequired(message: string): ConflictException {
   return new ConflictException({ code: 'TIME_ACCOUNT_RECONCILIATION_REQUIRED', message });
 }
 
-/** Adds the appointment to a 409 so HR can find which of many appointments blocks closing. */
-function forAppointment<T>(assignment: { id: string; personId: string }, run: () => T): T {
+/** Overtime requests that still wait for a decision and so still need their account. */
+/** Most appointments one refusal names. */
+const MAX_NAMED_APPOINTMENTS = 100;
+
+/**
+ * Notes why an appointment cannot be planned instead of stopping at the first one, so that the
+ * checklist still shows everyone else and HR sees all of them at once.
+ */
+function planOrProblem<T>(
+  problems: MissingTimeAccount[],
+  assignment: { id: string; personId: string },
+  period: TimeAccountClosingPeriod,
+  run: () => T,
+): T | null {
   try {
     return run();
   } catch (error) {
     if (!(error instanceof ConflictException)) throw error;
-    const response = error.getResponse();
-    throw new ConflictException({
-      ...(typeof response === 'object' ? response : { message: response }),
+    const response = error.getResponse() as { code: string; message: string };
+    problems.push({
+      reason: response.code,
+      message: response.message,
       personId: assignment.personId,
       assignmentId: assignment.id,
+      periodStart: period.periodStart,
+      periodEnd: period.periodEnd,
     });
+    return null;
   }
+}
+
+function namedAppointments(entries: MissingTimeAccount[]) {
+  return entries
+    .slice(0, MAX_NAMED_APPOINTMENTS)
+    .map(({ reason, personId, assignmentId }) => ({ reason, personId, assignmentId }));
 }
 
 function accountMatchesCalculation(account: AccountRow, segment: PlannedSegment): boolean {
@@ -108,7 +133,6 @@ function planAssignmentWhere(
   period: TimeAccountClosingPeriod,
 ): Prisma.EmploymentAssignmentWhereInput {
   return {
-    person: { role: { in: TIME_TRACKED_ROLES } },
     AND: [
       { OR: [{ employmentStartDate: null }, { employmentStartDate: { lte: period.periodEnd } }] },
       { OR: [{ employmentEndDate: null }, { employmentEndDate: { gte: period.periodStart } }] },
@@ -177,28 +201,38 @@ export class TimeAccountService implements TimeAccountsPort {
       await lockEmploymentPopulationWrites(tx);
       const period = await tx.closingPeriod.findUnique({ where: { id: closingPeriodId } });
       if (!period) throw new NotFoundException('Closing period not found.');
-      if (period.status !== ClosingStatus.OPEN) {
+      // Recalculating is safe in review too; bookings are locked then.
+      if (period.status !== ClosingStatus.OPEN && period.status !== ClosingStatus.REVIEW) {
         throw new ConflictException(
-          'Time accounts can only be prepared while the closing period is OPEN.',
+          'Time accounts can only be prepared while the closing period is OPEN or in REVIEW.',
         );
       }
-      const people = await tx.employmentAssignment.findMany({
-        where: planAssignmentWhere(period),
-        select: { personId: true },
-      });
-      await lockPersonWrites(
-        tx,
-        people.map((row) => row.personId),
-      );
+      // No person locks: whoever writes bookings, absences or accounts of this month takes the
+      // period lock, and locking everyone would stop the other months too.
       const current = await this.buildPlan(tx, period);
+      const [problem] = current.problems;
+      if (problem) {
+        throw new ConflictException({
+          code: problem.reason,
+          message: `${problem.message} Appointments affected: ${current.problems.length}.`,
+          personId: problem.personId,
+          assignmentId: problem.assignmentId,
+          appointments: namedAppointments(current.problems),
+        });
+      }
       const coverage = await this.loadCoverage(tx, period, current.segments);
       if (coverage.incompatible) {
         throw reconciliationRequired(
           'An existing appointment account has incompatible boundaries; split it explicitly before preparing accounts.',
         );
       }
-      let created = 0;
+      const overtimeOf = await approvedOvertime(
+        tx,
+        current.segments.map((segment) => segment.assignmentId),
+      );
+      const added: Prisma.TimeAccountCreateManyInput[] = [];
       let existing = 0;
+      let recalculated = 0;
       for (const segment of current.segments) {
         const key = `${segment.assignmentId}|${intervalKey(segment.periodStart, segment.periodEnd)}`;
         const account = coverage.exact.get(key);
@@ -207,48 +241,86 @@ export class TimeAccountService implements TimeAccountsPort {
           actualHours: segment.actualHours,
           balance: segment.balance,
         };
-        if (account) {
-          existing += 1;
-          await tx.timeAccount.update({ where: { id: account.id }, data: values });
-        } else {
-          created += 1;
-          await tx.timeAccount.create({
-            data: {
-              personId: segment.personId,
-              assignmentId: segment.assignmentId,
-              periodStart: segment.periodStart,
-              periodEnd: segment.periodEnd,
-              ...values,
-            },
+        if (!account) {
+          const { personId, assignmentId, periodStart, periodEnd } = segment;
+          added.push({
+            personId,
+            assignmentId,
+            periodStart,
+            periodEnd,
+            ...values,
+            overtimeHours: overtimeOf(assignmentId, periodStart, periodEnd),
           });
+          continue;
         }
+        existing += 1;
+        if (accountMatchesCalculation(account, segment)) continue;
+        recalculated += 1;
+        await tx.timeAccount.update({ where: { id: account.id }, data: values });
       }
+      if (added.length) await tx.timeAccount.createMany({ data: added });
+      const discarded = await this.discardOutsidePlan(tx, coverage.outsidePlan);
+      const created = added.length;
       await this.audit.appendAudit(
         {
           actorId,
           action: 'TIME_ACCOUNTS_PREPARED',
           entityType: 'ClosingPeriod',
           entityId: closingPeriodId,
-          after: { created, existing, recalculated: existing },
+          after: {
+            created,
+            existing,
+            recalculated,
+            discarded: discarded.map((account) => ({
+              accountId: account.accountId,
+              assignmentId: account.assignmentId,
+              periodStart: account.periodStart.toISOString(),
+              periodEnd: account.periodEnd.toISOString(),
+            })),
+          },
         },
         tx,
       );
-      return { closingPeriodId, created, existing };
+      return { closingPeriodId, created, existing, discarded: discarded.length };
     }, LONG_TRANSACTION_OPTIONS);
   }
 
-  async listMissingForClosing(
+  /** Accounts nobody can have any more go, unless overtime hangs on them. */
+  private async discardOutsidePlan(tx: Prisma.TransactionClient, accounts: OutsidePlanAccount[]) {
+    const empty = accounts.filter((account) => account.overtimeHours === 0);
+    if (!empty.length) return [];
+    const waiting = await accountsWithOpenOvertime(
+      tx,
+      empty.map(({ accountId, ...account }) => ({ ...account, id: accountId })),
+    );
+    const discarded = empty.filter((account) => !waiting.has(account.accountId));
+    if (discarded.length) {
+      await tx.timeAccount.deleteMany({
+        where: { id: { in: discarded.map((account) => account.accountId) } },
+      });
+    }
+    return discarded;
+  }
+
+  async reviewForClosing(
     tx: TimeAccountReadClient,
     period: TimeAccountClosingPeriod,
-  ): Promise<MissingTimeAccount[]> {
-    await lockEmploymentPopulationWrites(tx);
+  ): Promise<ClosingPlanReview> {
+    return (await this.review(tx, period)).review;
+  }
+
+  private async review(tx: TimeAccountReadClient, period: TimeAccountClosingPeriod) {
     const plan = await this.buildPlan(tx, period);
     const coverage = await this.loadCoverage(tx, period, plan.segments);
-    const missing: MissingTimeAccount[] = [];
+    const missing: MissingTimeAccount[] = [...plan.problems];
+    const matched: ClosingAccount[] = [];
     for (const segment of plan.segments) {
       const key = `${segment.assignmentId}|${intervalKey(segment.periodStart, segment.periodEnd)}`;
       const account = coverage.exact.get(key);
-      if (account && accountMatchesCalculation(account, segment)) continue;
+      if (account && accountMatchesCalculation(account, segment)) {
+        matched.push(account);
+        continue;
+      }
       missing.push({
         reason: account ? 'OUTDATED_ACCOUNT' : 'NO_ACCOUNT',
         personId: segment.personId,
@@ -266,7 +338,17 @@ export class TimeAccountService implements TimeAccountsPort {
         periodEnd: coverage.incompatible.periodEnd,
       });
     }
-    return missing;
+    const review: ClosingPlanReview = {
+      missing,
+      outsidePlan: coverage.outsidePlan,
+      expectsBookings: plan.expectsBookings,
+      expectedDays: plan.expectedDays,
+    };
+    return { review, matched };
+  }
+
+  async listMissingForClosing(tx: TimeAccountReadClient, period: TimeAccountClosingPeriod) {
+    return (await this.reviewForClosing(tx, period)).missing;
   }
 
   async countMissingForClosing(tx: TimeAccountReadClient, period: TimeAccountClosingPeriod) {
@@ -274,12 +356,18 @@ export class TimeAccountService implements TimeAccountsPort {
   }
 
   async assertCompleteForClosing(tx: TimeAccountReadClient, period: TimeAccountClosingPeriod) {
-    if ((await this.countMissingForClosing(tx, period)) > 0) {
+    const {
+      review: { missing },
+      matched,
+    } = await this.review(tx, period);
+    if (missing.length > 0) {
       throw new ConflictException({
         code: 'MISSING_TIME_ACCOUNTS',
-        message: 'Prepare and reconcile every eligible appointment account before export.',
+        message: `Prepare and reconcile every eligible appointment account before export. Accounts affected: ${missing.length}.`,
+        appointments: namedAppointments(missing),
       });
     }
+    return matched;
   }
 
   async split(user: AuthenticatedIdentity, accountId: string, payload: unknown) {
@@ -343,23 +431,8 @@ export class TimeAccountService implements TimeAccountsPort {
         throw new ConflictException('Time account changed. Reload before splitting.');
       }
       this.validateSplitCoverage(account, input.segments);
-      const pendingWorkflow = await tx.workflowInstance.findFirst({
-        where: {
-          type: WorkflowType.OVERTIME_APPROVAL,
-          entityType: 'TimeAccount',
-          entityId: account.id,
-          status: {
-            in: [
-              WorkflowStatus.DRAFT,
-              WorkflowStatus.SUBMITTED,
-              WorkflowStatus.PENDING,
-              WorkflowStatus.ESCALATED,
-            ],
-          },
-        },
-        select: { id: true },
-      });
-      if (pendingWorkflow) {
+      const waiting = await accountsWithOpenOvertime(tx, [account]);
+      if (waiting.size) {
         throw new ConflictException(
           'Resolve pending overtime workflows before splitting this account.',
         );
@@ -416,6 +489,63 @@ export class TimeAccountService implements TimeAccountsPort {
         tx,
       );
       return result.map(accountDto);
+    });
+  }
+
+  /**
+   * Removes a prepared account of a month that is not locked, for example one that stands in the
+   * way of an end date. Preparing the month again recreates what the appointment still needs.
+   */
+  async discard(user: AuthenticatedIdentity, accountId: string, payload: unknown) {
+    if (user.role !== Role.HR && user.role !== Role.ADMIN) {
+      throw new ForbiddenException('Only HR/Admin can discard time accounts.');
+    }
+    const actor = await this.people.personForUser(user);
+    const { reason } = parseRequest(DiscardTimeAccountSchema, payload);
+    return this.prisma.$transaction(async (tx) => {
+      const initial = await tx.timeAccount.findUnique({ where: { id: accountId } });
+      if (!initial) throw new NotFoundException('Time account not found.');
+      // All terms: the account may reach past the last one.
+      const terms = await tx.employmentTerm.findMany({
+        where: { assignmentId: initial.assignmentId },
+        select: { organizationUnitId: true },
+      });
+      await this.closingLocks.assertClosingPeriodsUnlockedForRangesInTransaction(
+        [...new Set(terms.map((term) => term.organizationUnitId))].map((organizationUnitId) => ({
+          actorId: actor.id,
+          organizationUnitId,
+          from: initial.periodStart,
+          to: initial.periodEnd,
+          attemptedAction: 'TIME_ACCOUNT_DISCARD',
+          entityType: 'TimeAccount',
+          entityId: accountId,
+        })),
+        tx,
+      );
+      await lockPersonWrites(tx, [initial.personId]);
+      const account = await tx.timeAccount.findUnique({ where: { id: accountId } });
+      if (!account) throw new NotFoundException('Time account not found.');
+      const waiting = await accountsWithOpenOvertime(tx, [account]);
+      if (waiting.size || account.overtimeHours.toNumber() !== 0) {
+        throw new ConflictException({
+          code: 'TIME_ACCOUNT_HAS_OVERTIME',
+          message:
+            'Overtime is approved or requested on this account. Decide open requests; approved overtime has to be kept.',
+        });
+      }
+      await tx.timeAccount.delete({ where: { id: accountId } });
+      await this.audit.appendAudit(
+        {
+          actorId: actor.id,
+          action: 'TIME_ACCOUNT_DISCARDED',
+          entityType: 'TimeAccount',
+          entityId: accountId,
+          before: this.auditAccount(account),
+          reason,
+        },
+        tx,
+      );
+      return accountDto(account);
     });
   }
 
@@ -508,42 +638,106 @@ export class TimeAccountService implements TimeAccountsPort {
     period: TimeAccountClosingPeriod,
     segments: PlannedSegment[],
   ) {
-    const assignmentIds = [...new Set(segments.map((segment) => segment.assignmentId))];
-    if (!assignmentIds.length) return { exact: new Map<string, AccountRow>(), incompatible: null };
     const accounts = await tx.timeAccount.findMany({
       where: {
-        assignmentId: { in: assignmentIds },
         periodStart: { lte: period.periodEnd },
         periodEnd: { gte: period.periodStart },
+        ...(period.organizationUnitId
+          ? {
+              assignment: {
+                terms: { some: { organizationUnitId: period.organizationUnitId } },
+              },
+            }
+          : {}),
       },
     });
     const exact = new Map<string, AccountRow>();
     let incompatible: AccountRow | null = null;
+    const unplanned: AccountRow[] = [];
+    const segmentsByAssignment = new Map<string, PlannedSegment[]>();
+    for (const segment of segments) {
+      const list = segmentsByAssignment.get(segment.assignmentId) ?? [];
+      list.push(segment);
+      segmentsByAssignment.set(segment.assignmentId, list);
+    }
     for (const account of accounts) {
       const key = `${account.assignmentId}|${intervalKey(account.periodStart, account.periodEnd)}`;
-      const expected = segments.find(
+      const own = segmentsByAssignment.get(account.assignmentId) ?? [];
+      const expected = own.find(
         (segment) =>
-          segment.assignmentId === account.assignmentId &&
           segment.periodStart.getTime() === account.periodStart.getTime() &&
           segment.periodEnd.getTime() === account.periodEnd.getTime(),
       );
       if (expected) exact.set(key, account);
-      else if (
-        segments.some(
-          (segment) =>
-            segment.assignmentId === account.assignmentId && intervalsOverlap(account, segment),
-        )
-      ) {
+      else if (own.some((segment) => intervalsOverlap(account, segment))) {
         incompatible ??= account;
+      } else if (
+        account.periodStart >= period.periodStart &&
+        account.periodEnd <= period.periodEnd
+      ) {
+        unplanned.push(account);
       }
     }
-    return { exact, incompatible };
+    const outsidePlan = await this.withoutAppointment(tx, period, unplanned);
+    return { exact, incompatible, outsidePlan };
+  }
+
+  /**
+   * Of the accounts this plan does not contain, those no unit's plan contains either: the
+   * appointment ended before, or records no time on these days.
+   */
+  private async withoutAppointment(
+    tx: TimeAccountReadClient,
+    period: TimeAccountClosingPeriod,
+    accounts: AccountRow[],
+  ): Promise<OutsidePlanAccount[]> {
+    if (!accounts.length) return [];
+    const periodEndExclusive = inclusivePeriodEndToExclusive(period.periodEnd);
+    const assignments = await tx.employmentAssignment.findMany({
+      where: { id: { in: accounts.map((account) => account.assignmentId) } },
+      include: { terms: true },
+    });
+    const byId = new Map(assignments.map((assignment) => [assignment.id, assignment]));
+    return accounts
+      .filter((account) => {
+        const assignment = byId.get(account.assignmentId);
+        if (!assignment) return false;
+        const from = Math.max(
+          account.periodStart.getTime(),
+          assignment.employmentStartDate?.getTime() ?? -Infinity,
+        );
+        const to = Math.min(
+          inclusivePeriodEndToExclusive(account.periodEnd).getTime(),
+          assignment.employmentEndDate
+            ? assignment.employmentEndDate.getTime() + 86_400_000
+            : periodEndExclusive.getTime(),
+        );
+        return !assignment.terms.some(
+          (term) =>
+            term.recordsTime !== false &&
+            Math.max(from, term.effectiveFrom?.getTime() ?? -Infinity) <
+              Math.min(to, term.effectiveTo?.getTime() ?? Infinity),
+        );
+      })
+      .map((account) => ({
+        accountId: account.id,
+        personId: account.personId,
+        assignmentId: account.assignmentId,
+        periodStart: account.periodStart,
+        periodEnd: account.periodEnd,
+        overtimeHours: account.overtimeHours.toNumber(),
+      }));
   }
 
   private async buildPlan(
     tx: TimeAccountReadClient,
     period: TimeAccountClosingPeriod,
-  ): Promise<{ segments: PlannedSegment[] }> {
+  ): Promise<
+    Omit<ClosingPlanReview, 'missing' | 'outsidePlan'> & {
+      segments: PlannedSegment[];
+      problems: MissingTimeAccount[];
+    }
+  > {
     const assignments = await tx.employmentAssignment.findMany({
       where: planAssignmentWhere(period),
       include: {
@@ -561,8 +755,17 @@ export class TimeAccountService implements TimeAccountsPort {
       orderBy: [{ personId: 'asc' }, { id: 'asc' }],
     });
     const periodEndExclusive = inclusivePeriodEndToExclusive(period.periodEnd);
-    const planned = assignments.map((assignment) =>
-      forAppointment(assignment, () => {
+    const problems: MissingTimeAccount[] = [];
+    const expectsBookings = new Set<string>();
+    const expectedDays = new Map<string, string[]>();
+    // An appointment that cannot be planned is still one that should have bookings.
+    const expectAnyway = (assignment: (typeof assignments)[number]) => {
+      if (!assignment.terms.length || assignment.terms.some((term) => term.recordsTime !== false)) {
+        expectsBookings.add(assignment.id);
+      }
+    };
+    const planned = assignments.flatMap((assignment) => {
+      const terms = planOrProblem(problems, assignment, period, () => {
         const employmentStart = assignment.employmentStartDate ?? period.periodStart;
         const employmentEnd = assignment.employmentEndDate
           ? new Date(assignment.employmentEndDate.getTime() + 86_400_000)
@@ -600,18 +803,20 @@ export class TimeAccountService implements TimeAccountsPort {
             'Appointment terms do not continuously cover the closing period.',
           );
         }
-        return { assignment, termSegments };
-      }),
-    );
-    if (!planned.length) return { segments: [] };
+        return termSegments;
+      });
+      if (!terms) expectAnyway(assignment);
+      return terms ? [{ assignment, termSegments: terms }] : [];
+    });
+    if (!planned.length) return { segments: [], problems, expectsBookings, expectedDays };
     const assignmentIds = planned.map(({ assignment }) => assignment.id);
     const [bookings, absences] = await Promise.all([
       tx.booking.findMany({
         where: {
           assignmentId: { in: assignmentIds },
-          endTime: { not: null, gt: period.periodStart },
-          startTime: { lt: periodEndExclusive },
-          timeType: { category: { in: [TimeTypeCategory.WORK, TimeTypeCategory.DEPLOYMENT] } },
+          endTime: { not: null, gt: boundaryInstant(period.periodStart) },
+          startTime: { lt: boundaryInstant(periodEndExclusive) },
+          timeType: { category: { in: [...WORKING_TIME_CATEGORIES] } },
         },
         select: { personId: true, assignmentId: true, startTime: true, endTime: true },
       }),
@@ -623,28 +828,85 @@ export class TimeAccountService implements TimeAccountsPort {
           // Absence dates are UTC midnights; a day of slack keeps a partial first day.
           endDate: { gte: new Date(period.periodStart.getTime() - 86_400_000) },
         },
-        select: { personId: true, assignmentId: true, startDate: true, endDate: true },
+        select: {
+          personId: true,
+          assignmentId: true,
+          type: true,
+          startDate: true,
+          endDate: true,
+        },
       }),
     ]);
     const bookingsByAppointment = groupByAppointment(bookings);
     const absencesByAppointment = groupByAppointment(absences);
     const segments: PlannedSegment[] = [];
+    // Thousands of appointments share a few schedules; each is walked through only once.
+    const daysBySchedule = new Map<string, string[]>();
+    const plannedDays = (
+      term: (typeof planned)[number]['termSegments'][number]['term'],
+      from: Date,
+      to: Date,
+    ) => {
+      const key = [
+        term.holidayCalendarId,
+        term.workingDays,
+        String(term.weeklyHours),
+        String(term.dailyTargetHours),
+        term.recordsTime,
+        from.getTime(),
+        to.getTime(),
+      ].join('|');
+      let days = daysBySchedule.get(key);
+      if (!days) {
+        days = [];
+        for (let at = from.getTime(); at < to.getTime(); at += 86_400_000) {
+          const date = new Date(at).toISOString().slice(0, 10);
+          if (targetHoursForDay(term, date) > 0) days.push(date);
+        }
+        daysBySchedule.set(key, days);
+      }
+      return days;
+    };
     for (const { assignment, termSegments } of planned) {
       const key = `${assignment.personId}|${assignment.id}`;
       const appointmentBookings = bookingsByAppointment.get(key) ?? [];
       const appointmentAbsences = absencesByAppointment.get(key) ?? [];
-      for (const { term, start, end: calculationEnd } of termSegments) {
-        if (period.organizationUnitId && term.organizationUnitId !== period.organizationUnitId) {
-          continue;
-        }
+      const own = planOrProblem(problems, assignment, period, () =>
+        termSegments
+          // Exempt days are neither planned nor stored: no balance, warning or payroll row.
+          .filter(
+            ({ term }) =>
+              term.recordsTime !== false &&
+              (!period.organizationUnitId || term.organizationUnitId === period.organizationUnitId),
+          )
+          .map(({ term, start, end: calculationEnd }) => ({
+            term,
+            start,
+            calculationEnd,
+            targetHours: targetHoursForInterval(
+              term,
+              start,
+              calculationEnd,
+              appointmentAbsences,
+              appointmentBookings,
+            ),
+          })),
+      );
+      if (!own) {
+        expectAnyway(assignment);
+        continue;
+      }
+      const days: string[] = [];
+      for (const { term, start, calculationEnd, targetHours } of own) {
         const end =
           calculationEnd.getTime() === periodEndExclusive.getTime()
             ? period.periodEnd
             : calculationEnd;
-        const targetHours = forAppointment(assignment, () =>
-          targetHoursForInterval(term, start, calculationEnd, appointmentAbsences),
+        const actualHours = actualHoursForInterval(
+          appointmentBookings,
+          boundaryInstant(start),
+          boundaryInstant(calculationEnd),
         );
-        const actualHours = actualHoursForInterval(appointmentBookings, start, calculationEnd);
         segments.push({
           personId: assignment.personId,
           assignmentId: assignment.id,
@@ -655,8 +917,11 @@ export class TimeAccountService implements TimeAccountsPort {
           actualHours,
           balance: roundToTwo(actualHours - targetHours),
         });
+        if (targetHours > 0) expectsBookings.add(assignment.id);
+        days.push(...plannedDays(term, start, calculationEnd));
       }
+      if (days.length) expectedDays.set(assignment.id, days);
     }
-    return { segments };
+    return { segments, problems, expectsBookings, expectedDays };
   }
 }

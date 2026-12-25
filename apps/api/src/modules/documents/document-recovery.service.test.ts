@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
 import type { PrismaService } from '../../persistence/prisma.service.js';
 import { DocumentRecoveryService } from './document-recovery.service.js';
@@ -101,5 +102,28 @@ describe('durable document upload recovery', () => {
     expect(f.tx.documentUpload.update).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ cleanupAt: expect.any(Date) }) }),
     );
+  });
+  it('goes on after an upload that cannot be recovered', async () => {
+    const f = fixture();
+    const findMany = vi.fn(async () => [{ id: 'first' }, { id: 'second' }]);
+    Object.assign(f.tx.documentUpload, { findMany });
+    const recover = vi
+      .spyOn(f.service, 'recoverOne')
+      .mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }))
+      .mockResolvedValue(undefined);
+    const warned = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    vi.stubEnv('DOCUMENT_STORAGE_ROOT', '/private/tmp/cueq-document-test');
+    vi.stubEnv('DOCUMENT_ACTIVE_KEY_ID', 'test-key');
+    vi.stubEnv(
+      'DOCUMENT_ENCRYPTION_KEYS',
+      JSON.stringify({ 'test-key': Buffer.alloc(32).toString('base64') }),
+    );
+
+    await f.service.poll();
+
+    expect(recover.mock.calls.map(([id]) => id)).toEqual(['first', 'second']);
+    expect(warned).toHaveBeenCalledWith('Document upload first could not be recovered: EACCES');
+    warned.mockRestore();
+    vi.unstubAllEnvs();
   });
 });

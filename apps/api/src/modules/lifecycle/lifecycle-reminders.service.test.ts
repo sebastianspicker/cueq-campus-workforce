@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { afterEach, expect, it, vi } from 'vitest';
 import { LifecycleRemindersService } from './lifecycle-reminders.service.js';
 
@@ -11,6 +12,7 @@ it('retries due tasks with stable recipient keys and skips tasks completed since
     dueDate: new Date('2026-03-30T00:00:00Z'),
     responsiblePersonId: 'person',
     responsibleGroupId: null,
+    instance: { status: 'ACTIVE' },
   };
   const tx = { lifecycleTask: { findUnique: vi.fn().mockResolvedValue(task) } };
   const prisma = {
@@ -70,7 +72,11 @@ it('does not mark a skipped task as notified and re-notifies a changed recipient
     responsiblePersonId,
     responsibleGroupId: null,
   });
-  const open = (responsiblePersonId: string) => ({ ...row(responsiblePersonId), status: 'OPEN' });
+  const open = (responsiblePersonId: string) => ({
+    ...row(responsiblePersonId),
+    status: 'OPEN',
+    instance: { status: 'ACTIVE' },
+  });
   const tx = { lifecycleTask: { findUnique: vi.fn() } };
   const prisma = {
     lifecycleTask: { findMany: vi.fn().mockResolvedValue([row('person')]) },
@@ -90,4 +96,35 @@ it('does not mark a skipped task as notified and re-notifies a changed recipient
   tx.lifecycleTask.findUnique.mockResolvedValueOnce(open('other'));
   await service.poll();
   expect(notifications.append).toHaveBeenCalledTimes(2);
+});
+
+it('reminds nobody about a cancelled checklist and goes on after a failing task', async () => {
+  const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+  const row = (id: string) => ({
+    id,
+    status: 'OPEN',
+    dueDate: new Date('2020-01-01T00:00:00Z'),
+    responsiblePersonId: 'person',
+    responsibleGroupId: null,
+    instance: { status: id === 'cancelled' ? 'CANCELLED' : 'ACTIVE' },
+  });
+  const findUnique = vi.fn(async ({ where }) => {
+    if (where.id === 'broken') throw new Error('broken');
+    return row(where.id);
+  });
+  const prisma = {
+    lifecycleTask: {
+      findMany: vi.fn().mockResolvedValue([row('cancelled'), row('broken'), row('fine')]),
+    },
+    $transaction: vi.fn(async (run) => run({ lifecycleTask: { findUnique } })),
+  };
+  const notifications = { append: vi.fn() };
+  await new LifecycleRemindersService(prisma as never, notifications).poll();
+  expect(prisma.lifecycleTask.findMany.mock.calls[0]?.[0].where.instance).toEqual({
+    status: { not: 'CANCELLED' },
+  });
+  expect(notifications.append).toHaveBeenCalledOnce();
+  expect(notifications.append.mock.calls[0]?.[1]).toMatchObject([{ resourceId: 'fine' }]);
+  expect(warn).toHaveBeenCalledWith(expect.stringMatching(/task broken .*UNEXPECTED_ERROR/));
+  warn.mockRestore();
 });

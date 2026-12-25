@@ -15,9 +15,6 @@ const refTypeMap = new Map([
   ['./_defs/common.schema.json#/$defs/id', 'string'],
   ['./_defs/common.schema.json#/$defs/dateTime', 'string'],
   ['./_defs/common.schema.json#/$defs/date', 'string'],
-  ['./_defs/common.schema.json#/$defs/email', 'string'],
-  ['./_defs/common.schema.json#/$defs/nonNegativeNumber', 'number'],
-  ['./audit-entry.schema.json', 'Record<string, unknown>'],
 ]);
 
 function indent(lines, depth) {

@@ -1,14 +1,17 @@
 /** Prepares transactional write guards before a workflow decision is applied. */
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import { type Prisma, WorkflowType } from '@cueq/database';
+import { AbsenceStatus, type Prisma, type Role, WorkflowType } from '@cueq/database';
 import {
+  AbsenceChangeRequestPayloadSchema,
   BookingCorrectionPayloadSchema,
   isBookingDurationAllowed,
-  OvertimeApprovalRequestSchema,
+  MissingBookingPayloadSchema,
+  OvertimeApprovalPayloadSchema,
   ShiftSwapRequestSchema,
 } from '@cueq/contracts';
 import type { ClosingBlockedAttemptInput } from '../../platform/transactions/closing-lock.helper.js';
 import type { ClosingLockHelper } from '../../platform/transactions/closing-lock.helper.js';
+import { HR_LIKE_ROLES } from '../people/public.js';
 import type { AssignmentHelper, ResolvedEmployment } from '../people/public.js';
 import {
   lockPersonWrites,
@@ -35,6 +38,7 @@ export type WorkflowDecisionGuardContext = {
   workflowId: string;
   requestedAction: string;
   actorId: string;
+  actorRole: Role;
   closingLockHelper: GuardDependencies;
   assignmentHelper: AssignmentHelper;
   recordBlockedAttempt: (attempt: ClosingBlockedAttemptInput) => void;
@@ -76,6 +80,7 @@ export async function prepareDecisionGuards(
   };
   return (
     (await guardBookingCorrection(guardContext)) ??
+    (await guardMissingBooking(guardContext)) ??
     (await guardAbsence(guardContext)) ??
     (await guardShiftSwap(guardContext)) ??
     guardOvertime(guardContext)
@@ -104,12 +109,12 @@ async function guardBookingCorrection(
         range.to > range.from ? range.to : undefined,
         booking.assignmentId,
         context.tx,
+        { termsAtStart: true },
       ),
     })),
   );
   const blockedAttempt = await guardBookingRanges({
     ...context,
-    bookingId: scope.entityId,
     ranges: resolvedRanges,
   });
   await lockPersonWrites(context.tx, [booking.personId]);
@@ -123,6 +128,35 @@ async function guardBookingCorrection(
     );
   }
   return blockedAttempt;
+}
+
+async function guardMissingBooking(
+  context: ScopedGuardContext,
+): Promise<ClosingBlockedAttemptInput | null> {
+  const { scope } = context;
+  if (
+    scope.type !== WorkflowType.BOOKING_CORRECTION ||
+    scope.entityType !== 'EmploymentAssignment' ||
+    context.requestedAction !== 'APPROVE'
+  ) {
+    return null;
+  }
+  const missing = MissingBookingPayloadSchema.parse(scope.requestPayload ?? {});
+  if (missing.assignmentId !== scope.assignmentId) {
+    throw new BadRequestException('Booking appointment does not match its workflow.');
+  }
+  const range = { from: new Date(missing.startTime), to: new Date(missing.endTime) };
+  const resolved = await context.assignmentHelper.resolveInterval(
+    missing.personId,
+    range.from,
+    range.to,
+    missing.assignmentId,
+    context.tx,
+    { termsAtStart: true },
+  );
+  const attempt = await guardBookingRanges({ ...context, ranges: [{ range, resolved }] });
+  await lockPersonWrites(context.tx, [missing.personId]);
+  return attempt;
 }
 
 function isBookingCorrectionApproval(scope: DecisionWorkflowScope, action: string): boolean {
@@ -193,7 +227,6 @@ function correctionRanges(
 
 async function guardBookingRanges(
   context: ScopedGuardContext & {
-    bookingId: string;
     ranges: Array<{ range: GuardedRange; resolved: ResolvedEmployment }>;
   },
 ): Promise<ClosingBlockedAttemptInput> {
@@ -205,8 +238,8 @@ async function guardBookingRanges(
       organizationUnitId: item.resolved.organizationUnitId,
       range,
       attemptedAction: 'WORKFLOW_BOOKING_CORRECTION_APPROVE',
-      entityType: 'Booking',
-      entityId: context.bookingId,
+      entityType: context.scope.entityType,
+      entityId: context.scope.entityId,
     });
     context.recordBlockedAttempt(latestAttempt);
     await context.closingLockHelper.assertClosingPeriodUnlockedForRangeInTransaction(
@@ -261,6 +294,7 @@ async function guardAbsence(
       assignmentId: true,
       startDate: true,
       endDate: true,
+      status: true,
     },
   });
   if (!absence) return null;
@@ -268,11 +302,22 @@ async function guardAbsence(
     throw new BadRequestException('Absence appointment does not match its workflow.');
   }
 
-  const range = { from: absence.startDate, to: absence.endDate };
+  // A request still open counts nowhere, so closing it needs no open month.
+  if (context.requestedAction !== 'APPROVE' && absence.status === AbsenceStatus.REQUESTED) {
+    await lockPersonWrites(context.tx, [absence.personId]);
+    return null;
+  }
+
+  const request = AbsenceChangeRequestPayloadSchema.safeParse(scope.requestPayload);
+  // Only approving a change request touches the absence, and only the days it takes back.
+  if (request.success && context.requestedAction !== 'APPROVE') return null;
+  const range = request.success
+    ? { from: new Date(request.data.removeFrom), to: new Date(request.data.removeTo) }
+    : { from: absence.startDate, to: absence.endDate };
   const resolved = await context.assignmentHelper.resolveInterval(
     absence.personId,
-    absence.startDate,
-    new Date(absence.endDate.getTime() + 86_400_000),
+    range.from,
+    new Date(range.to.getTime() + 86_400_000),
     absence.assignmentId,
     context.tx,
   );
@@ -289,8 +334,10 @@ async function guardAbsence(
     ...context,
     personId: absence.personId,
     resolved,
-    resolvedTo: new Date(absence.endDate.getTime() + 86_400_000),
+    resolvedTo: new Date(range.to.getTime() + 86_400_000),
     range,
+    // The checklist lists the open request, and HR must not have to reopen the month for it.
+    allowFirstReview: !request.success && HR_LIKE_ROLES.has(context.actorRole),
   });
   return attempt;
 }
@@ -355,6 +402,7 @@ async function guardShiftSwap(
       shift.endTime,
       sourceAssignment.assignmentId,
       context.tx,
+      { termsAtStart: true },
     ),
     context.assignmentHelper.resolveInterval(
       swap.toPersonId,
@@ -362,6 +410,7 @@ async function guardShiftSwap(
       shift.endTime,
       swap.toAssignmentId,
       context.tx,
+      { termsAtStart: true },
     ),
   ]);
   if (
@@ -377,14 +426,10 @@ async function guardOvertime(
   context: ScopedGuardContext,
 ): Promise<ClosingBlockedAttemptInput | null> {
   const { scope } = context;
-  if (
-    scope.type !== WorkflowType.OVERTIME_APPROVAL ||
-    scope.entityType !== 'TimeAccount' ||
-    context.requestedAction !== 'APPROVE'
-  ) {
+  if (scope.type !== WorkflowType.OVERTIME_APPROVAL || context.requestedAction !== 'APPROVE') {
     return null;
   }
-  const overtime = OvertimeApprovalRequestSchema.parse(scope.requestPayload ?? {});
+  const overtime = OvertimeApprovalPayloadSchema.parse(scope.requestPayload ?? {});
   if (
     !scope.assignmentId ||
     (overtime.assignmentId && overtime.assignmentId !== scope.assignmentId)
@@ -393,10 +438,19 @@ async function guardOvertime(
   }
 
   const range = { from: new Date(overtime.periodStart), to: new Date(overtime.periodEnd) };
-  const resolved = await context.assignmentHelper.resolveInterval(
+  // As when it was filed: the appointment covers the period, unit and terms are of its last day.
+  await context.assignmentHelper.selectAssignment(
     overtime.personId,
+    scope.assignmentId,
+    context.tx,
     range.from,
     range.to,
+  );
+  const lastInstant = new Date(range.to.getTime() - 1);
+  const resolved = await context.assignmentHelper.resolveInterval(
+    overtime.personId,
+    lastInstant,
+    undefined,
     scope.assignmentId,
     context.tx,
   );
@@ -405,7 +459,7 @@ async function guardOvertime(
     organizationUnitId: resolved.organizationUnitId,
     range,
     attemptedAction: 'WORKFLOW_OVERTIME_APPROVE',
-    entityType: 'TimeAccount',
+    entityType: scope.entityType,
     entityId: scope.entityId,
   });
   context.recordBlockedAttempt(attempt);
@@ -413,7 +467,7 @@ async function guardOvertime(
     ...context,
     personId: overtime.personId,
     resolved,
-    resolvedTo: range.to,
+    resolvedFrom: lastInstant,
     range,
   });
   return attempt;
@@ -435,19 +489,26 @@ async function guardPersonRange(
   context: ScopedGuardContext & {
     personId: string;
     resolved: ResolvedEmployment;
-    resolvedTo: Date;
+    /** The interval the terms were resolved over; the range itself unless said otherwise. */
+    resolvedFrom?: Date;
+    resolvedTo?: Date;
     range: GuardedRange;
+    allowFirstReview?: boolean;
   },
 ): Promise<void> {
   await context.closingLockHelper.assertClosingPeriodUnlockedForRangeInTransaction(
-    { organizationUnitId: context.resolved.organizationUnitId, ...context.range },
+    {
+      organizationUnitId: context.resolved.organizationUnitId,
+      ...context.range,
+      allowFirstReview: context.allowFirstReview,
+    },
     context.tx,
   );
   await lockPersonWrites(context.tx, [context.personId]);
   await context.assignmentHelper.assertUnchanged(
     context.tx,
     context.resolved,
-    context.range.from,
+    context.resolvedFrom ?? context.range.from,
     context.resolvedTo,
   );
 }

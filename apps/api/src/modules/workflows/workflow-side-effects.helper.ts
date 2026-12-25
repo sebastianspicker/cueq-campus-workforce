@@ -4,9 +4,11 @@ import type { Prisma } from '@cueq/database';
 import {
   ABSENCE_WORKFLOW_EFFECTS_PORT,
   ATTENDANCE_WORKFLOW_EFFECTS_PORT,
+  CLOSING_WORKFLOW_EFFECTS_PORT,
   SCHEDULING_WORKFLOW_EFFECTS_PORT,
   type AbsenceWorkflowEffectsPort,
   type AttendanceWorkflowEffectsPort,
+  type ClosingWorkflowEffectsPort,
   type SchedulingWorkflowEffectsPort,
 } from '../../application/ports/workflow-side-effects.port.js';
 import type { WorkflowDecisionResult } from './workflow-contracts.js';
@@ -20,6 +22,8 @@ export class WorkflowSideEffectsHelper {
     private readonly attendanceEffects: AttendanceWorkflowEffectsPort,
     @Inject(SCHEDULING_WORKFLOW_EFFECTS_PORT)
     private readonly schedulingEffects: SchedulingWorkflowEffectsPort,
+    @Inject(CLOSING_WORKFLOW_EFFECTS_PORT)
+    private readonly closingEffects: ClosingWorkflowEffectsPort,
   ) {}
 
   async validatePreApproval(workflowId: string, tx: Prisma.TransactionClient) {
@@ -49,5 +53,6 @@ export class WorkflowSideEffectsHelper {
     await this.absenceEffects.applyWorkflowEffect(input);
     await this.attendanceEffects.applyWorkflowEffect(input);
     await this.schedulingEffects.applyWorkflowEffect(input);
+    await this.closingEffects.applyWorkflowEffect(input);
   }
 }

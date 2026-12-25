@@ -11,7 +11,8 @@ const CursorSchema = z
   })
   .strict();
 
-function parseCursor(field: string, cursor: string) {
+/** The position a nextCursor points at, for lists that are computed rather than queried. */
+export function parseCursor(field: string, cursor: string) {
   try {
     if (!/^[A-Za-z0-9_-]+$/.test(cursor) || cursor.length > 1000) throw new Error();
     const parsed = CursorSchema.parse(
@@ -30,10 +31,14 @@ export function cursorSqlWhere(
   timestamp: Prisma.Sql,
   id: Prisma.Sql,
   cursor?: string,
+  direction: 'asc' | 'desc' = 'asc',
 ) {
   if (!cursor) return Prisma.sql`TRUE`;
   const parsed = parseCursor(field, cursor);
-  return Prisma.sql`(${timestamp}, ${id}) > (${new Date(parsed.at)}, ${parsed.id})`;
+  const last = Prisma.sql`(${new Date(parsed.at)}, ${parsed.id})`;
+  return direction === 'asc'
+    ? Prisma.sql`(${timestamp}, ${id}) > ${last}`
+    : Prisma.sql`(${timestamp}, ${id}) < ${last}`;
 }
 
 export function cursorWhere(field: string, cursor?: string, direction: 'asc' | 'desc' = 'asc') {

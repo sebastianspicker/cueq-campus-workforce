@@ -6,6 +6,7 @@ import {
   Get,
   Inject,
   Param,
+  Patch,
   PayloadTooLargeException,
   Post,
   Query,
@@ -72,10 +73,36 @@ export class DocumentsController {
     return this.commands.create((await this.people.personForUser(user)).id, body);
   }
 
+  @Get('retention-due')
+  @Authenticated()
+  async retentionDue(@CurrentUser() user: AuthenticatedIdentity, @Query() query: unknown) {
+    return this.queries.retentionDue((await this.people.personForUser(user)).id, query);
+  }
+
   @Get(':id')
   @Authenticated()
   async detail(@CurrentUser() user: AuthenticatedIdentity, @Param('id', ParseCuidPipe) id: string) {
     return this.queries.detail((await this.people.personForUser(user)).id, id);
+  }
+
+  @Patch(':id')
+  @Authenticated()
+  async correct(
+    @CurrentUser() user: AuthenticatedIdentity,
+    @Param('id', ParseCuidPipe) id: string,
+    @Body() body: unknown,
+  ) {
+    return this.commands.correct((await this.people.personForUser(user)).id, id, body);
+  }
+
+  @Post(':id/withdraw')
+  @Authenticated()
+  async withdraw(
+    @CurrentUser() user: AuthenticatedIdentity,
+    @Param('id', ParseCuidPipe) id: string,
+    @Body() body: unknown,
+  ) {
+    return this.commands.withdraw((await this.people.personForUser(user)).id, id, body);
   }
 
   @Get(':id/versions')

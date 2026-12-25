@@ -5,7 +5,6 @@ import { useTranslations } from 'next-intl';
 import { useApiContext } from '../../platform/http/api-context';
 import { ApiRequestError, type ApiRequest } from '../../platform/http/api-client';
 import { useReadRequests } from '../workspace/use-read-requests';
-import { nativeFailure } from './use-native-resource';
 
 const ResponseSchema = {
   parse: (value: unknown) => {
@@ -39,7 +38,7 @@ export function useNativeDownload() {
       anchor.click();
       URL.revokeObjectURL(url);
     } catch (cause) {
-      if (read.isCurrent()) setError(t(nativeFailure(cause)));
+      if (read.isCurrent()) setError(cause instanceof Error ? cause.message : t('error'));
     } finally {
       if (read.isCurrent()) {
         read.finish();

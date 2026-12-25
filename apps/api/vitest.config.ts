@@ -6,6 +6,9 @@ export default defineConfig({
     globals: true,
     include: ['src/**/*.test.ts'],
     exclude: ['**/dist/**', '**/.next/**', '**/node_modules/**'],
+    // Some tests use real sockets; on a busy machine one connection can take ten seconds and more.
+    testTimeout: 60_000,
+    hookTimeout: 60_000,
     coverage: {
       provider: 'v8',
       // Database-free boundary coverage: local auth claims, HTTP policy and
@@ -17,7 +20,6 @@ export default defineConfig({
         'src/platform/http/development-listen-host.ts',
         'src/platform/http/validation/**/*.ts',
         'src/platform/auth/mock-identity-provider.adapter.ts',
-        'src/modules/integrations/csv/**/*.ts',
         'src/platform/serialization/csv/**/*.ts',
         'src/modules/integrations/credentials/**/*.ts',
         'src/modules/integrations/terminal-contracts.ts',

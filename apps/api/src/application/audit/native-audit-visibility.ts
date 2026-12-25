@@ -1,10 +1,12 @@
 /** Existing audit roles do not implicitly grant access to new private HR records. */
 import { Prisma } from '@cueq/database';
+import { activeGrantSql, usableGrantWhere } from '../authorization/current-staff.js';
 
 const NATIVE_AUDIT_SCOPES: Record<string, string[]> = {
   'documents.read': ['PersonnelDocument', 'PersonnelDocumentVersion', 'DocumentUpload'],
   'personnel.read': [
     'ProfileChangeRequest',
+    'PersonnelRecord',
     'PersonnelRelationship',
     'EmploymentAssignment',
     'EmploymentTerm',
@@ -36,7 +38,7 @@ export async function nativeAuditVisibilityWhere(
       targetId: null,
       revokedAt: null,
       activeFrom: { lte: now },
-      OR: [{ activeTo: null }, { activeTo: { gt: now } }],
+      AND: [{ OR: [{ activeTo: null }, { activeTo: { gt: now } }] }, usableGrantWhere(now)],
     },
   });
   const allowed = grants.flatMap((g) => NATIVE_AUDIT_SCOPES[g.capability] ?? []);
@@ -57,8 +59,7 @@ export function nativeAuditVisibilitySql(actorId: string) {
   );
   return Prisma.sql`("entityType" NOT IN (${Prisma.join(types)}) OR EXISTS (
     SELECT 1 FROM capability_grants g WHERE g."granteeId" = ${actorId} AND g.scope = 'GLOBAL' AND g."targetId" IS NULL
-      AND g."revokedAt" IS NULL AND g."activeFrom" <= CURRENT_TIMESTAMP
-      AND (g."activeTo" IS NULL OR g."activeTo" > CURRENT_TIMESTAMP)
+      AND ${activeGrantSql()}
       AND (${Prisma.join(capabilities, ' OR ')})
   ))`;
 }

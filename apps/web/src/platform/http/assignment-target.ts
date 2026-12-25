@@ -1,14 +1,22 @@
 const SCOPED_OPERATION =
-  /^\/v1\/(dashboard\/me|bookings(?:\/|$)|absences(?:\/|$)|leave-balance\/me|leave-adjustments(?:\/|$)|oncall(?:\/|$)|workflows\/(?:booking-corrections|shift-swaps|overtime-approvals)$)/;
+  /^\/v1\/(dashboard\/week|bookings(?:\/|$)|absences(?:\/|$)|calendar\/team|leave-balance\/me|leave-adjustments(?:\/|$)|oncall(?:\/|$)|rosters\/current$|workflows\/(?:booking-corrections|missing-bookings|shift-swaps|overtime-approvals)$)/;
 const ROSTER_ASSIGNMENT = /^\/v1\/rosters\/[^/]+\/shifts\/[^/]+\/assignments(?:\/|$)/;
+const UNIT_ON_CALL = /^\/v1\/oncall\/(?:rotations|deployments)$/;
 const CLOSING_CORRECTION = /^\/v1\/closing-periods\/[^/]+\/corrections\/bookings$/;
+
+const NO_WORKFLOW_RECORDS = new Set([
+  'booking-corrections',
+  'missing-bookings',
+  'shift-swaps',
+  'overtime-approvals',
+  'delegations',
+  'policies',
+]);
 
 function isWorkflowRecord(route: string) {
   return (
     /^\/v1\/workflows\/(?:inbox|[^/]+(?:\/decision)?)$/.test(route) &&
-    !['booking-corrections', 'shift-swaps', 'overtime-approvals'].includes(
-      route.split('/')[3] ?? '',
-    )
+    !NO_WORKFLOW_RECORDS.has(route.split('/')[3] ?? '')
   );
 }
 
@@ -32,7 +40,10 @@ function targetContext(
 function resolvesExistingRecord(route: string, method: string, body: Record<string, unknown>) {
   if (body.assignmentId) return false;
   return (
-    (method === 'PATCH' && /^\/v1\/oncall\/rotations\/[^/]+$/.test(route)) ||
+    (method === 'POST' && /^\/v1\/absences\/[^/]+\/(?:remove-days|cancel)$/.test(route)) ||
+    (method === 'POST' && /^\/v1\/oncall\/deployments\/[^/]+\/remove$/.test(route)) ||
+    (['PATCH', 'DELETE'].includes(method) &&
+      /^\/v1\/oncall\/(?:rotations|deployments)\/[^/]+$/.test(route)) ||
     (method === 'POST' && route === '/v1/workflows/booking-corrections')
   );
 }
@@ -58,6 +69,9 @@ export function assignmentRequestTarget(
   )
     return { path, init };
   const method = (init?.method ?? 'GET').toUpperCase();
+  // On-call lists of a whole unit are not narrowed to the reader's own appointment.
+  if (method === 'GET' && UNIT_ON_CALL.test(route) && url.searchParams.has('organizationUnitId'))
+    return { path, init };
   const body =
     typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
   // Existing record IDs resolve their own appointment when not loaded in this tab.

@@ -9,29 +9,32 @@ and started separately from the API, but needs the API for application data.
 The root route redirects to a locale-prefixed route. German is the default;
 English is also available. The current feature routes are:
 
-| Route                     | Purpose                           |
-| ------------------------- | --------------------------------- |
-| `/[locale]/dashboard`     | Daily status and time totals      |
-| `/[locale]/bookings`      | Time bookings                     |
-| `/[locale]/leave`         | Leave balances and requests       |
-| `/[locale]/team-calendar` | Team absence calendar             |
-| `/[locale]/roster`        | Roster and shift planning         |
-| `/[locale]/oncall`        | On-call rotations and deployments |
-| `/[locale]/approvals`     | Workflow inbox and decisions      |
-| `/[locale]/time-engine`   | Rule evaluation                   |
-| `/[locale]/closing`       | Monthly closing                   |
-| `/[locale]/reports`       | Aggregate and compliance reports  |
-| `/[locale]/policy-admin`  | Policy administration             |
-| `/[locale]/audit`         | Audit records                     |
-| `/[locale]/personnel`     | Personnel records and changes     |
-| `/[locale]/employment`    | Employment appointments and terms |
-| `/[locale]/hr-admin`      | HR sources and capability grants  |
-| `/[locale]/projects`      | Projects and time allocation      |
-| `/[locale]/lifecycle`     | Onboarding and offboarding plans  |
-| `/[locale]/tasks`         | Assigned lifecycle tasks          |
-| `/[locale]/documents`     | Private document records          |
-| `/[locale]/inbox`         | Notifications                     |
-| `/[locale]/settings`      | API connection and preferences    |
+| Route                     | Purpose                                              |
+| ------------------------- | ---------------------------------------------------- |
+| `/[locale]/dashboard`     | Own week, clock-in and clock-out                     |
+| `/[locale]/bookings`      | Own bookings, corrections, forgotten times, overtime |
+| `/[locale]/leave`         | Leave balances and requests                          |
+| `/[locale]/team-calendar` | Team absence calendar                                |
+| `/[locale]/roster`        | Own shifts, swaps, and the plan of a unit            |
+| `/[locale]/oncall`        | On-call duty, call-outs, rest check                  |
+| `/[locale]/approvals`     | Requests: waiting for me, my own, all                |
+| `/[locale]/substitutes`   | Who decides while an approver is away                |
+| `/[locale]/time-engine`   | Rule test                                            |
+| `/[locale]/time-types`    | Time types                                           |
+| `/[locale]/closing`       | Monthly closing                                      |
+| `/[locale]/reports`       | Aggregate and compliance reports                     |
+| `/[locale]/policy-admin`  | Policy administration                                |
+| `/[locale]/audit`         | Audit records                                        |
+| `/[locale]/personnel`     | Personnel records and changes                        |
+| `/[locale]/employment`    | Appointments, terms, time accounts                   |
+| `/[locale]/hr-admin`      | HR sources and capability grants                     |
+| `/[locale]/projects`      | Projects and time allocation                         |
+| `/[locale]/lifecycle`     | Onboarding and offboarding plans                     |
+| `/[locale]/tasks`         | Assigned lifecycle tasks                             |
+| `/[locale]/documents`     | Private document records                             |
+| `/[locale]/inbox`         | Notifications                                        |
+| `/[locale]/integrations`  | Time terminals and webhooks                          |
+| `/[locale]/settings`      | API connection and preferences                       |
 
 The localized root, `/[locale]`, is the entry page for this route set.
 Navigation follows the role returned by `/v1/me`, but the API makes every
@@ -42,16 +45,24 @@ authorization decision.
 ```text
 apps/web/src/
   app/
-    (redirect)/            root-to-locale redirect
     [locale]/              routes and route-specific components
+    fonts/                 Atkinson Hyperlegible Next, self-hosted
     globals.css            shared stylesheet entry point
-    globals-*.css          tokens, layout, features, and responsive rules
+    globals-foundation.css tokens, themes, and plain elements
+    globals-shell.css      top bar, navigation, menu, and search
+    globals-components.css shared parts: forms, tables, routes, lists
+    globals-week.css       week timetable
+    globals-screens.css    rules of exactly one screen
   components/              reusable controls and application shell
   i18n/                    locale request setup
   messages/de.json         German copy
   messages/en.json         English copy
+  middleware.ts            root-to-locale redirect
   platform/browser/        browser preferences
   platform/http/           API context, requests, schemas, and URL policy
+  shared/native-hr/        data hooks, pickers, sections, and forms
+  shared/time/             Berlin days, months, and formatting
+  shared/workspace/        paging and guarded reads
 ```
 
 Keep a component beside its route when only that feature uses it. Move it to
@@ -91,9 +102,10 @@ typography, layout, focus treatment, themes, and responsive behavior.
 [PRODUCT.md](../PRODUCT.md) describes the intended product character. Reuse
 existing components and tokens when they fit the interaction.
 
-The static demo under `docs/demo` reuses parts of the visual system, but it is a
-separate HTML and JavaScript application with deterministic data. It does not
-exercise the Next.js application or API.
+The static demo under `docs/demo` uses these stylesheets and the same markup, but
+it is a separate HTML and JavaScript application with invented data. It does not
+exercise the Next.js application or API, so change it along with the screens it
+shows: week, bookings, and requests.
 
 ## Accessibility and privacy
 

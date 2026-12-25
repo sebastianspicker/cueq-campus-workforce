@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ClosingPeriodCreateService } from './closing-period-create.js';
 
 const unitId = 'c000000000000000000000001';
@@ -60,5 +60,65 @@ describe('ClosingPeriodCreateService', () => {
     expect(f.tx.closingPeriod.findFirst.mock.calls[0]?.[0].where).toEqual({
       periodStart: new Date('2026-07-01T00:00:00.000Z'),
     });
+  });
+});
+
+describe('a closing period created after its cut-off', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it.each([
+    ['2026-08-02T10:00:00.000Z', undefined],
+    ['2026-08-04T10:00:00.000Z', new Date('2026-08-04T10:00:00.000Z')],
+  ])('created at %s has reopenedAt %s, so the job does not lock it at once', async (now, at) => {
+    vi.useFakeTimers({ now: new Date(now) });
+    const f = fixture(null);
+    await f.service.create({} as never, { month: '2026-07' });
+    expect(f.tx.closingPeriod.create.mock.calls[0]?.[0].data.reopenedAt).toEqual(at);
+  });
+});
+
+describe('withdrawing a closing period', () => {
+  function withPeriod(period: Record<string, unknown>, exportRuns = 0, corrections = 0) {
+    const f = fixture(null);
+    const remove = vi.fn();
+    Object.assign(f.tx.closingPeriod, {
+      findUnique: async () => ({
+        id: 'p1',
+        organizationUnitId: null,
+        periodStart: new Date('2026-03-01T00:00:00.000Z'),
+        periodEnd: new Date('2026-03-31T23:59:59.000Z'),
+        status: 'OPEN',
+        leadApprovedAt: null,
+        hrApprovedAt: null,
+        ...period,
+      }),
+      delete: remove,
+    });
+    Object.assign(f.tx, {
+      exportRun: { count: async () => exportRuns },
+      workflowInstance: { count: async () => corrections },
+    });
+    return { ...f, remove };
+  }
+
+  it('removes an open period without history and audits it', async () => {
+    const f = withPeriod({});
+    await f.service.withdraw({} as never, 'p1');
+    expect(f.remove).toHaveBeenCalledWith({ where: { id: 'p1' } });
+    expect(f.audit.appendAudit).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'CLOSING_PERIOD_WITHDRAWN' }),
+      f.tx,
+    );
+  });
+
+  it.each([
+    ['in review', { status: 'REVIEW' }, 0, 0],
+    ['with a lead sign-off', { leadApprovedAt: new Date() }, 0, 0],
+    ['with an export', {}, 1, 0],
+    ['with a correction request', {}, 0, 1],
+  ])('keeps a period %s', async (_case, period, exportRuns, corrections) => {
+    const f = withPeriod(period, exportRuns, corrections);
+    await expect(f.service.withdraw({} as never, 'p1')).rejects.toMatchObject({ status: 409 });
+    expect(f.remove).not.toHaveBeenCalled();
   });
 });

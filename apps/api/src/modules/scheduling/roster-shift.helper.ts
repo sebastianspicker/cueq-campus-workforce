@@ -6,7 +6,13 @@ import {
   Inject,
   Injectable,
 } from '@nestjs/common';
+import { MAX_SHIFT_DURATION_MS } from '@cueq/contracts';
 import { Role } from '@cueq/database';
+import {
+  INBOX_NOTIFICATIONS_PORT,
+  type InboxNotificationsPort,
+} from '../../application/ports/inbox-notifications.port.js';
+import { TimeThresholdPolicyHelper } from '../policy/public.js';
 import { PrismaService } from '../../persistence/prisma.service.js';
 import type { AuthenticatedIdentity } from '../../platform/auth/auth.types.js';
 import { AssignmentHelper, PersonHelper } from '../people/public.js';
@@ -42,7 +48,35 @@ export function assertRosterClosingGuardIsCurrent(
 }
 
 /**
- * Performs lock-aware roster shift mutations while preserving draft-only, organization, and closing invariants.
+ * A draft is free to change. A published roster is changed only for shifts that have not begun, and
+ * only with a reason, which goes into the audit trail.
+ */
+export function assertRosterIsEditable(
+  status: string,
+  reason: string | undefined,
+  ...shiftStarts: Date[]
+) {
+  if (status === 'DRAFT') return;
+  if (status !== 'PUBLISHED') {
+    throw new BadRequestException('A closed roster can no longer be changed.');
+  }
+  if (!reason) {
+    throw new BadRequestException({
+      code: 'ROSTER_CHANGE_REASON_REQUIRED',
+      message: 'The roster is published. Give a reason of at least 10 characters for the change.',
+    });
+  }
+  if (shiftStarts.some((start) => start.getTime() <= Date.now())) {
+    throw new ConflictException({
+      code: 'SHIFT_ALREADY_STARTED',
+      message:
+        'This shift has already started. Only future shifts of a published roster can change.',
+    });
+  }
+}
+
+/**
+ * Performs lock-aware roster shift mutations while preserving organization and closing invariants.
  */
 @Injectable()
 export class RosterShiftHelper {
@@ -52,6 +86,8 @@ export class RosterShiftHelper {
     @Inject(AssignmentHelper) private readonly assignmentHelper: AssignmentHelper,
     @Inject(AuditHelper) private readonly auditHelper: AuditHelper,
     @Inject(ClosingLockHelper) private readonly closingLockHelper: ClosingLockHelper,
+    @Inject(TimeThresholdPolicyHelper) private readonly thresholds: TimeThresholdPolicyHelper,
+    @Inject(INBOX_NOTIFICATIONS_PORT) private readonly notifications: InboxNotificationsPort,
   ) {}
 
   assertCanWriteRoster(user: AuthenticatedIdentity, actorOuId: string, rosterOuId: string) {
@@ -77,8 +113,15 @@ export class RosterShiftHelper {
     if (start >= end) {
       throw new BadRequestException('Shift startTime must be before endTime.');
     }
-    if (start < roster.periodStart || end > roster.periodEnd) {
-      throw new BadRequestException('Shift interval must be inside roster period.');
+    // The last night of a period ends in the next one and still belongs here.
+    if (start < roster.periodStart || start >= roster.periodEnd) {
+      throw new BadRequestException('A shift must start inside the roster period.');
+    }
+    if (end.getTime() - start.getTime() > MAX_SHIFT_DURATION_MS) {
+      throw new BadRequestException({
+        code: 'SHIFT_TOO_LONG',
+        message: 'A shift is at most 24 hours long.',
+      });
     }
   }
 
@@ -132,8 +175,13 @@ export class RosterShiftHelper {
     return updateRosterShiftMutation(this.mutationDependencies(), user, rosterId, shiftId, payload);
   }
 
-  async deleteRosterShift(user: AuthenticatedIdentity, rosterId: string, shiftId: string) {
-    return deleteRosterShiftMutation(this.mutationDependencies(), user, rosterId, shiftId);
+  async deleteRosterShift(
+    user: AuthenticatedIdentity,
+    rosterId: string,
+    shiftId: string,
+    query?: unknown,
+  ) {
+    return deleteRosterShiftMutation(this.mutationDependencies(), user, rosterId, shiftId, query);
   }
 
   private mutationDependencies() {
@@ -144,7 +192,8 @@ export class RosterShiftHelper {
       closingLockHelper: this.closingLockHelper,
       assignmentHelper: this.assignmentHelper,
       assertCanWriteRoster: this.assertCanWriteRoster.bind(this),
-      assertRosterIsDraft: this.assertRosterIsDraft.bind(this),
+      thresholds: this.thresholds,
+      notifications: this.notifications,
       assertShiftInsideRoster: this.assertShiftInsideRoster.bind(this),
       assertClosingGuardIsCurrent: assertRosterClosingGuardIsCurrent,
       ensureNoOverlappingAssignedShift: (

@@ -32,3 +32,7 @@ export * from './schemas/documents.js';
 export * from './schemas/lifecycle.js';
 
 export * from './schemas/time-accounts.js';
+
+export * from './schemas/terminal.js';
+
+export * from './schemas/session.js';

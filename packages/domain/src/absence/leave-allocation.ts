@@ -9,7 +9,10 @@ export interface CarryOverAllocation {
   forfeitedDays: number;
 }
 
-/** Consume carry-over chronologically and forfeit only the amount left after its deadline. */
+/**
+ * Consume carry-over chronologically and forfeit what no leave started by the deadline claims.
+ * Each entry is one leave, dated with its first day: starting it in time is enough (TV-L §26(2)(a)).
+ */
 export function allocateCarryOverUsage(input: {
   usage: LeaveUsageEntry[];
   asOf: Date;
@@ -17,7 +20,8 @@ export function allocateCarryOverUsage(input: {
   carriedOverDays: number;
   carryOverEnabled: boolean;
 }): CarryOverAllocation {
-  let carryRemaining = input.carriedOverDays;
+  // An overdrawn balance has nothing to consume or forfeit.
+  let carryRemaining = Math.max(input.carriedOverDays, 0);
   let carriedOverUsedDays = 0;
   let forfeitedDays = 0;
   let deadlineApplied = false;

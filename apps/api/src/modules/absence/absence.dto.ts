@@ -15,26 +15,6 @@ const ABSENCE_TYPES = [
 
 const ABSENCE_STATUSES = ['REQUESTED', 'APPROVED', 'REJECTED', 'CANCELLED'] as const;
 
-export class CreateAbsenceDto {
-  @ApiProperty({ type: String })
-  personId!: string;
-
-  @ApiPropertyOptional({ type: String })
-  assignmentId?: string;
-
-  @ApiProperty({ type: String, enum: ABSENCE_TYPES })
-  type!: (typeof ABSENCE_TYPES)[number];
-
-  @ApiProperty({ type: String, format: 'date' })
-  startDate!: string;
-
-  @ApiProperty({ type: String, format: 'date' })
-  endDate!: string;
-
-  @ApiPropertyOptional({ type: String })
-  note?: string;
-}
-
 export class AbsenceDto {
   @ApiProperty({ type: String })
   id!: string;
@@ -68,6 +48,12 @@ export class AbsenceDto {
 
   @ApiProperty({ type: String, format: 'date-time' })
   updatedAt!: string;
+
+  @ApiPropertyOptional({
+    type: String,
+    description: 'Open request to take back days, in the own list and after such a request.',
+  })
+  changeRequestId?: string;
 }
 
 export class LeaveBalanceDto {
@@ -90,6 +76,15 @@ export class LeaveBalanceDto {
   used!: number;
 
   @ApiProperty({ type: Number })
+  planned!: number;
+
+  @ApiProperty({ type: Number })
+  requested!: number;
+
+  @ApiProperty({ type: Number })
+  available!: number;
+
+  @ApiProperty({ type: Number })
   remaining!: number;
 
   @ApiProperty({ type: Number })
@@ -99,53 +94,53 @@ export class LeaveBalanceDto {
   carriedOverUsed!: number;
 
   @ApiProperty({ type: Number })
+  carriedOverRemaining!: number;
+
+  @ApiProperty({ type: String, format: 'date' })
+  carryOverDeadline!: string;
+
+  @ApiProperty({ type: Number })
   forfeited!: number;
 
   @ApiProperty({ type: Number })
   adjustments!: number;
+
+  @ApiProperty({ type: Boolean })
+  openingBalanceMissing!: boolean;
 }
 
-export class CreateLeaveAdjustmentDto {
-  @ApiProperty({ type: String })
-  personId!: string;
-
-  @ApiPropertyOptional({ type: String })
-  assignmentId?: string;
-
+export class LeavePreviewYearDto {
   @ApiProperty({ type: Number })
   year!: number;
 
   @ApiProperty({ type: Number })
-  deltaDays!: number;
+  days!: number;
 
-  @ApiProperty({ type: String })
-  reason!: string;
+  @ApiProperty({ type: Number })
+  available!: number;
+
+  @ApiProperty({ type: Number })
+  availableAfter!: number;
 }
 
-export class LeaveAdjustmentDto {
-  @ApiProperty({ type: String })
-  id!: string;
-
+export class LeavePreviewDto {
   @ApiProperty({ type: String })
   personId!: string;
 
   @ApiProperty({ type: String })
   assignmentId!: string;
 
-  @ApiProperty({ type: Number })
-  year!: number;
+  @ApiProperty({ type: String, format: 'date' })
+  startDate!: string;
+
+  @ApiProperty({ type: String, format: 'date' })
+  endDate!: string;
 
   @ApiProperty({ type: Number })
-  deltaDays!: number;
+  days!: number;
 
-  @ApiProperty({ type: String })
-  reason!: string;
-
-  @ApiProperty({ type: String })
-  createdBy!: string;
-
-  @ApiProperty({ type: String, format: 'date-time' })
-  createdAt!: string;
+  @ApiProperty({ type: () => [LeavePreviewYearDto] })
+  years!: LeavePreviewYearDto[];
 }
 
 export class TeamCalendarEntryDto {

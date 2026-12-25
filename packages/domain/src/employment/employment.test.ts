@@ -298,7 +298,7 @@ describe('countAssignmentWorkingDays', () => {
 });
 
 describe('calculateAssignmentLeaveLedger', () => {
-  it('delegates a single compatible configuration to the legacy ledger exactly', () => {
+  it('delegates a single configuration to the ledger, counting working days per week', () => {
     const rule = leaveRule('legacy');
     const input = {
       year: 2026,
@@ -320,7 +320,10 @@ describe('calculateAssignmentLeaveLedger', () => {
       ],
     };
 
-    expect(calculateAssignmentLeaveLedger(input)).toEqual(calculateLeaveLedger(input, rule));
+    // Five days a week earn the full-time claim, whatever the weekly hours are.
+    expect(calculateAssignmentLeaveLedger(input)).toEqual(
+      calculateLeaveLedger({ ...input, workTimeModelWeeklyHours: 40 }, rule),
+    );
   });
 
   it('prorates mid-month term changes by calendar days across a leap year and rounds once', () => {
@@ -348,36 +351,34 @@ describe('calculateAssignmentLeaveLedger', () => {
         ],
         calculationPolicy: calendarWeeklyPolicy,
       }).entitlementDays,
-    ).toBe(16.84);
+    ).toBe(17);
   });
 
-  it('requires an explicit calculation policy when covered configurations differ', () => {
-    const rule = leaveRule('policy-required');
-    expectAssignmentLeaveError(
-      () =>
-        calculateAssignmentLeaveLedger({
-          year: 2026,
-          asOfDate: '2026-12-31',
-          workTimeModelWeeklyHours: 40,
-          segments: [
-            {
-              from: '2026-01-01',
-              to: '2026-06-30',
-              weeklyHours: 40,
-              workingDays: [1, 2, 3, 4, 5],
-              rule,
-            },
-            {
-              from: '2026-07-01',
-              to: '2026-12-31',
-              weeklyHours: 20,
-              workingDays: [1, 2, 3],
-              rule,
-            },
-          ],
-        }),
-      'CALCULATION_POLICY_REQUIRED',
-    );
+  it('falls back to calendar days and working days when covered configurations differ', () => {
+    const rule = leaveRule('policy-default');
+    expect(
+      calculateAssignmentLeaveLedger({
+        year: 2026,
+        asOfDate: '2026-12-31',
+        workTimeModelWeeklyHours: 40,
+        segments: [
+          {
+            from: '2026-01-01',
+            to: '2026-06-30',
+            weeklyHours: 40,
+            workingDays: [1, 2, 3, 4, 5],
+            rule,
+          },
+          {
+            from: '2026-07-01',
+            to: '2026-12-31',
+            weeklyHours: 20,
+            workingDays: [1, 2, 3],
+            rule,
+          },
+        ],
+      }).entitlementDays,
+    ).toBe(24);
   });
 
   it.each([
@@ -448,13 +449,13 @@ describe('calculateAssignmentLeaveLedger', () => {
         ...input,
         calculationPolicy: calendarWeeklyPolicy,
       }).entitlementDays,
-    ).toBe(22.44);
+    ).toBe(22);
     expect(
       calculateAssignmentLeaveLedger({
         ...input,
         calculationPolicy: { ...calendarWeeklyPolicy, partTimeBasis: 'WORKING_DAYS' },
       }).entitlementDays,
-    ).toBe(23.95);
+    ).toBe(24);
   });
 
   it.each([
@@ -526,17 +527,17 @@ describe('calculateAssignmentLeaveLedger', () => {
     });
 
     expect(result).toMatchObject({
-      entitlementDays: 26.98,
+      entitlementDays: 27,
       carriedOverDays: 3,
       usedDays: 4,
       carriedOverUsedDays: 3,
       currentYearUsedDays: 1,
       adjustmentsDays: 1,
-      remainingDays: 26.98,
+      remainingDays: 27,
     });
   });
 
-  it('scales a single configuration by working days when the policy says WORKING_DAYS', () => {
+  it('scales a single configuration by weekly hours only when the policy says WEEKLY_HOURS', () => {
     const rule = leaveRule('single');
     const input = {
       year: 2026,
@@ -548,12 +549,10 @@ describe('calculateAssignmentLeaveLedger', () => {
       ],
     };
 
-    expect(calculateAssignmentLeaveLedger(input).entitlementDays).toBe(30);
+    expect(calculateAssignmentLeaveLedger(input).entitlementDays).toBe(18);
     expect(
-      calculateAssignmentLeaveLedger({
-        ...input,
-        calculationPolicy: { ...calendarWeeklyPolicy, partTimeBasis: 'WORKING_DAYS' },
-      }).entitlementDays,
-    ).toBe(18);
+      calculateAssignmentLeaveLedger({ ...input, calculationPolicy: calendarWeeklyPolicy })
+        .entitlementDays,
+    ).toBe(30);
   });
 });
